@@ -24,7 +24,7 @@ pub fn ensure_state_dir(dir: &Path) -> Result<(), String> {
         // SAFETY: getuid() is a standard POSIX libc call with no preconditions.
         let uid = unsafe { libc::getuid() };
         if meta.uid() != uid {
-            return Err(format!("Security violation: State directory owner UID mismatch: {} != {}", meta.uid(), uid));
+            return Err(format!("Security violation: State directory is not owned by the current user: {:?}", dir));
         }
 
         let mode = meta.permissions().mode() & 0o777;
@@ -60,7 +60,7 @@ pub fn verify_secure_file(path: &Path) -> Result<(), String> {
         // SAFETY: getuid() is a standard POSIX libc call with no preconditions.
         let uid = unsafe { libc::getuid() };
         if meta.uid() != uid {
-            return Err(format!("Security violation: Owner UID mismatch on {:?}: {} != {}", path, meta.uid(), uid));
+            return Err(format!("Security violation: {:?} is not owned by the current user", path));
         }
     }
 
@@ -140,7 +140,7 @@ pub fn read_secure_file_bounded(path: &Path, max_bytes: usize) -> Result<String,
         // SAFETY: getuid() is standard POSIX syscall.
         let uid = unsafe { libc::getuid() };
         if fd_meta.uid() != uid {
-            return Err(format!("Security violation: Descriptor UID mismatch on {:?}: {} != {}", path, fd_meta.uid(), uid));
+            return Err(format!("Security violation: Descriptor for {:?} is not owned by the current user", path));
         }
     }
 
