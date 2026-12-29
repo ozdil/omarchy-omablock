@@ -1,2 +1,2 @@
 /* OmaBlock Dynamic Cosmetic Rules Placeholder */
-/* All active CSS rules are injected conditionally and safely via content.js based on domain whitelist */
+/* Active cosmetic CSS rules are applied conditionally by content.js according to whitelist and pause state. */

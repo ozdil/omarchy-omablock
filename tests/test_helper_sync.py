@@ -329,6 +329,87 @@ class TestOmaBlockSyncHelper(unittest.TestCase):
         with open(omablock_sync.PRE_RESTORE_PATH) as f:
             self.assertIn("added-later", f.read())
 
+    def test_dot_safe_nftables_script_and_expanded_sets(self):
+        script = omablock_sync.build_nftables_script(resolve_uid=978)
+        self.assertIn("delete table inet omablock", script)
+        self.assertIn("meta skuid 978 tcp dport { 53, 853 } accept", script)
+        self.assertIn("meta skuid 978 udp dport { 53, 853 } accept", script)
+        for ip in ("94.140.14.14", "94.140.15.15", "45.90.28.0/24", "45.90.30.0/24", "185.228.168.168", "185.228.169.168"):
+            self.assertIn(ip, script)
+        for ip6 in ("2a10:50c0::ad1:ff", "2a10:50c0::ad2:ff", "2a07:a8c0::/29", "2a0d:2a00:1::2"):
+            self.assertIn(ip6, script)
+
+    def test_dns_redirect_validation_heartbeat_and_script(self):
+        import json
+        import time
+
+        self.assertEqual(omablock_sync.parse_redirect_port("53535"), 53535)
+        for bad in ("53", "1023", "65536", "+53535", "53535;id", ""):
+            with self.assertRaises(ValueError):
+                omablock_sync.parse_redirect_port(bad)
+
+        rt = os.path.join(self._sandbox.name, "rt")
+        os.makedirs(rt, mode=0o700)
+        hb = os.path.join(rt, "dns_heartbeat.json")
+        now = int(time.time())
+        with open(hb, "w") as f:
+            json.dump({"pid": os.getpid(), "port": 53535, "updated_at": now}, f)
+        os.chmod(hb, 0o600)
+
+        self.assertTrue(omablock_sync.verify_dns_heartbeat(53535, candidate_paths=[hb], expected_uid=os.getuid(), now=now))
+        self.assertFalse(omablock_sync.verify_dns_heartbeat(54321, candidate_paths=[hb], expected_uid=os.getuid(), now=now))
+        self.assertFalse(omablock_sync.verify_dns_heartbeat(53535, candidate_paths=[hb], expected_uid=os.getuid(), now=now + 120))
+
+        # World-readable heartbeat rejected
+        os.chmod(hb, 0o644)
+        self.assertFalse(omablock_sync.verify_dns_heartbeat(53535, candidate_paths=[hb], expected_uid=os.getuid(), now=now))
+        os.chmod(hb, 0o600)
+
+        # Symlink heartbeat rejected
+        link = os.path.join(rt, "hb_link.json")
+        os.symlink(hb, link)
+        self.assertFalse(omablock_sync.verify_dns_heartbeat(53535, candidate_paths=[link], expected_uid=os.getuid(), now=now))
+
+        script = omablock_sync.build_dns_redirect_script(53535, resolve_uid=978)
+        self.assertIn("table inet omablock_dns_redirect", script)
+        self.assertIn("meta skuid 0 return", script)
+        self.assertIn("meta skuid 978 return", script)
+        self.assertIn("dnat ip to 127.0.0.1:53535", script)
+        self.assertIn("dnat ip6 to [::1]:53535", script)
+
+    def test_firefox_and_librewolf_doh_policy_non_clobber(self):
+        import json
+
+        saved_ff = omablock_sync.FIREFOX_POLICY_PATHS
+        try:
+            ff_root = os.path.join(self._sandbox.name, "firefox")
+            lw_root = os.path.join(self._sandbox.name, "librewolf")
+            os.makedirs(ff_root)
+            os.makedirs(os.path.join(lw_root, "policies"))
+            ff_policy = os.path.join(ff_root, "policies", "policies.json")
+            lw_policy = os.path.join(lw_root, "policies", "policies.json")
+            with open(lw_policy, "w") as f:
+                f.write('{"policies": {"DisableTelemetry": true}}\n')
+
+            omablock_sync.FIREFOX_POLICY_PATHS = [ff_policy, lw_policy]
+            omablock_sync.apply_browser_doh_policy()
+
+            with open(ff_policy) as f:
+                ff_data = json.load(f)
+            self.assertTrue(ff_data["_omablock_managed"])
+            self.assertEqual(ff_data["policies"]["DNSOverHTTPS"], {"Enabled": False, "Locked": False})
+
+            # Unmanaged LibreWolf policy preserved
+            with open(lw_policy) as f:
+                lw_data = json.load(f)
+            self.assertEqual(lw_data, {"policies": {"DisableTelemetry": True}})
+
+            omablock_sync.clear_browser_doh_policy()
+            self.assertFalse(os.path.exists(ff_policy))
+            self.assertTrue(os.path.exists(lw_policy))
+        finally:
+            omablock_sync.FIREFOX_POLICY_PATHS = saved_ff
+
 
 if __name__ == "__main__":
     unittest.main()

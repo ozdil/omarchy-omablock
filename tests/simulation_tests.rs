@@ -1,7 +1,11 @@
 use omablock_engine::ai::DgaClassifier;
-use omablock_engine::rules::{count_managed_hosts_rules, parse_rules_content, HOSTS_BEGIN_MARKER, HOSTS_END_MARKER};
+use omablock_engine::rules::{
+    count_managed_hosts_rules, parse_rules_content, HOSTS_BEGIN_MARKER, HOSTS_END_MARKER,
+};
 use omablock_engine::secure_fs;
-use omablock_engine::self_defense::{constant_time_eq, enforce_anti_tamper, sha256_hex, SecureBuffer};
+use omablock_engine::self_defense::{
+    constant_time_eq, enforce_anti_tamper, sha256_hex, SecureBuffer,
+};
 use omablock_engine::validate_domain;
 use std::collections::HashMap;
 use std::fs::File;
@@ -100,18 +104,33 @@ fn test_ab_simulation_mode_b_privileged_helper_rule_processing() {
     let mut rules = HashMap::new();
     let rejected = parse_rules_content(&parsed, &mut rules);
 
-    assert_eq!(rules.get("doubleclick.net").map(String::as_str), Some("ads"));
-    assert_eq!(rules.get("telemetry.microsoft.com").map(String::as_str), Some("telemetry"));
-    assert_eq!(rules.get("bare-entry.example.org").map(String::as_str), Some("ads"));
+    assert_eq!(
+        rules.get("doubleclick.net").map(String::as_str),
+        Some("ads")
+    );
+    assert_eq!(
+        rules.get("telemetry.microsoft.com").map(String::as_str),
+        Some("telemetry")
+    );
+    assert_eq!(
+        rules.get("bare-entry.example.org").map(String::as_str),
+        Some("ads")
+    );
     assert_eq!(rules.len(), 4);
-    assert_eq!(rejected, 4, "invalid domains must be dropped, not passed to the helper");
+    assert_eq!(
+        rejected, 4,
+        "invalid domains must be dropped, not passed to the helper"
+    );
 
     // The managed block the helper writes is counted the same way the status reports it
     let mut hosts = format!("127.0.0.1 localhost\n{}\n", HOSTS_BEGIN_MARKER);
     for d in rules.keys() {
         hosts.push_str(&format!("0.0.0.0 {}\n:: {}\n", d, d));
     }
-    hosts.push_str(&format!("{}\n0.0.0.0 user-owned.example\n", HOSTS_END_MARKER));
+    hosts.push_str(&format!(
+        "{}\n0.0.0.0 user-owned.example\n",
+        HOSTS_END_MARKER
+    ));
     assert_eq!(count_managed_hosts_rules(hosts.as_bytes()), 4);
 }
 
@@ -119,7 +138,10 @@ fn test_ab_simulation_mode_b_privileged_helper_rule_processing() {
 fn test_builtin_rules_are_all_valid_domains() {
     let mut rules = HashMap::new();
     let rejected = parse_rules_content(include_str!("../assets/rules_builtin.txt"), &mut rules);
-    assert_eq!(rejected, 0, "assets/rules_builtin.txt contains invalid domains");
+    assert_eq!(
+        rejected, 0,
+        "assets/rules_builtin.txt contains invalid domains"
+    );
     assert!(!rules.is_empty());
 }
 
@@ -157,7 +179,11 @@ fn test_injection_attack_simulation() {
 
     for payload in &malicious_payloads {
         let res = validate_domain(payload);
-        assert!(res.is_err(), "Malicious payload '{}' must be rejected", payload);
+        assert!(
+            res.is_err(),
+            "Malicious payload '{}' must be rejected",
+            payload
+        );
     }
 }
 
@@ -258,7 +284,11 @@ fn test_dga_and_homograph_spoofing_simulation() {
     ];
     for d in &dga_cases {
         let assessment = classifier.assess(d);
-        assert!(assessment.is_suspicious, "DGA domain '{}' must be detected", d);
+        assert!(
+            assessment.is_suspicious,
+            "DGA domain '{}' must be detected",
+            d
+        );
     }
 
     // Phishing & Homograph Typosquatting simulation
@@ -270,6 +300,10 @@ fn test_dga_and_homograph_spoofing_simulation() {
     ];
     for p in &phishing_cases {
         let assessment = classifier.assess(p);
-        assert!(assessment.is_suspicious, "Phishing/Homograph domain '{}' must be detected", p);
+        assert!(
+            assessment.is_suspicious,
+            "Phishing/Homograph domain '{}' must be detected",
+            p
+        );
     }
 }

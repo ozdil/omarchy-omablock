@@ -38,28 +38,38 @@ Panel {
   property int totalRules: 0
   property bool systemHostsActive: false
 
+  property string activeTab: "shield"
   property string blockingLevel: "aggressive"
   property bool catAds: true
   property bool catTelemetry: true
   property bool catMalware: true
   property bool catSocial: false
   property bool catPopups: true
+  property bool catTurkish: true
+  property bool catPhishing: true
 
   property int countAds: 0
   property int countTelemetry: 0
   property int countMalware: 0
   property int countSocial: 0
   property int countPopups: 0
+  property int countTurkish: 0
+  property int countPhishing: 0
 
   property var whitelist: []
   property var blacklist: []
-  property string lastUpdated: "Built-in Curated v1.0"
+  property var liveFeedEntries: []
+  property bool liveFeedLoading: false
+  property string lastUpdated: "Built-in Curated v2.0"
   property int pauseRemainingSecs: 0
   property bool dohPrevention: false
+  property bool dohDotSafe: true
   property bool aiProtection: true
   property bool kernelEnforcement: false
   property bool kernelActive: false
   property int kernelRuleCount: 0
+  property bool liveDnsEnabled: false
+  property bool liveDnsActive: false
 
   property bool isTesting: false
   property bool isUpdating: false
@@ -80,8 +90,8 @@ Panel {
   }
 
   property string pluginName: "OmaBlock"
-  property string pluginVersion: "1.6.0"
-  property string pluginDescription: "Zero-latency system-wide adblocker, DNS/hosts privacy shield, and OmaBlock Shield Bridge for Chromium on Omarchy Linux."
+  property string pluginVersion: "2.0.0"
+  property string pluginDescription: "Zero-latency system-wide adblocker, live DNS sinkhole with CNAME uncloaking, and OmaBlock Shield Bridge for Chrome & Firefox on Omarchy Linux."
   property string pluginAuthor: "Ozan Özdil (ozdil)"
   property string pluginLicense: "MIT"
   property bool pluginVerified: false
@@ -179,7 +189,11 @@ Panel {
   }
 
   function setBlockingLevel(lvl) {
-    var label = lvl === "ultimate" ? "Ultimate (Anti-Popup)" : (lvl === "aggressive" ? "Aggressive" : "Standard")
+    var label = lvl === "ultimate"
+                ? "Ultimate (Anti-Popup)"
+                : (lvl === "aggressive"
+                   ? "Aggressive"
+                   : (lvl === "developer" ? "Developer" : "Standard"))
     root.runAction([root.resolveEnginePath(), "--set-level", lvl], "Blocking level: " + label)
   }
 
@@ -201,6 +215,33 @@ Panel {
 
   function toggleKernel() {
     root.runAction([root.resolveEnginePath(), "--toggle-kernel"])
+  }
+
+  function toggleLiveDns() {
+    root.runAction([root.resolveEnginePath(), "--set-live-dns", root.liveDnsEnabled ? "false" : "true"])
+  }
+
+  function refreshLiveFeed() {
+    if (liveFeedProc.running) return
+    root.liveFeedLoading = true
+    liveFeedProc.command = [root.resolveEnginePath(), "--live-feed"]
+    liveFeedProc.running = true
+  }
+
+  function exportBrowserSync() {
+    if (exportSyncProc.running) return
+    exportSyncProc.command = [root.resolveEnginePath(), "--export-browser-sync"]
+    exportSyncProc.running = true
+  }
+
+  function importBrowserSync(raw) {
+    var payload = String(raw || "").trim()
+    if (!payload) {
+      root.showToast("Paste omablock-sync-v2 JSON or domains first")
+      return false
+    }
+    root.runAction([root.resolveEnginePath(), "--import-browser-sync", payload], "Imported browser sync whitelist")
+    return true
   }
 
   function formatRemaining(secs) {
@@ -312,6 +353,8 @@ Panel {
       root.catMalware = !!d.categories.malware
       root.catSocial = !!d.categories.social
       root.catPopups = !!d.categories.popups
+      root.catTurkish = d.categories.turkish !== undefined ? !!d.categories.turkish : true
+      root.catPhishing = d.categories.phishing !== undefined ? !!d.categories.phishing : true
     }
 
     if (d.category_counts) {
@@ -320,15 +363,20 @@ Panel {
       root.countMalware = d.category_counts.malware || 0
       root.countSocial = d.category_counts.social || 0
       root.countPopups = d.category_counts.popups || 0
+      root.countTurkish = d.category_counts.turkish || 0
+      root.countPhishing = d.category_counts.phishing || 0
     }
 
     root.whitelist = d.whitelist || []
     root.blacklist = d.blacklist || []
-    root.lastUpdated = d.last_updated || "Built-in Curated v1.0"
+    root.lastUpdated = d.last_updated || "Built-in Curated v2.0"
     root.pauseRemainingSecs = d.pause_remaining_secs || 0
     root.dohPrevention = !!d.doh_prevention
+    root.dohDotSafe = d.doh_dot_safe !== undefined ? !!d.doh_dot_safe : true
     root.aiProtection = !!d.ai_protection
     root.kernelEnforcement = !!d.kernel_enforcement
+    root.liveDnsEnabled = !!d.live_dns_enabled
+    root.liveDnsActive = !!d.live_dns_active
     if (d.kernel_status) {
       root.kernelActive = !!(d.kernel_status.is_active || d.kernel_status.active)
       root.kernelRuleCount = d.kernel_status.active_rule_count || d.kernel_status.rule_count || 0
@@ -339,6 +387,12 @@ Panel {
       root.testMessage = d.last_test.message || ""
       root.testLatency = d.last_test.avg_latency_ms || 0.0
     }
+  }
+
+  TextEdit {
+    id: clipboardHelper
+    visible: false
+    textFormat: TextEdit.PlainText
   }
 
   EngineClient {
@@ -390,6 +444,40 @@ Panel {
     }
   }
 
+  Process {
+    id: liveFeedProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        try {
+          var parsed = JSON.parse(String(text || "{}").slice(0, 262144))
+          root.liveDnsActive = !!parsed.live_dns_active
+          root.liveFeedEntries = Array.isArray(parsed.entries) ? parsed.entries : []
+        } catch (e) {}
+      }
+    }
+    onExited: root.liveFeedLoading = false
+  }
+
+  Process {
+    id: exportSyncProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var json = String(text || "").trim()
+        if (json.length > 0) {
+          syncJsonInput.text = json
+          clipboardHelper.text = json
+          clipboardHelper.selectAll()
+          clipboardHelper.copy()
+          root.showToast("Copied omablock-sync-v2 JSON to clipboard")
+        } else {
+          root.showToast("Failed to export browser sync JSON")
+        }
+      }
+    }
+  }
+
   FileView {
     id: manifestWatcher
     path: root.manifestPath
@@ -420,6 +508,14 @@ Panel {
   }
 
   Timer {
+    id: liveFeedTimer
+    interval: 2500
+    repeat: true
+    running: root.opened && root.activeTab === "radar"
+    onTriggered: root.refreshLiveFeed()
+  }
+
+  Timer {
     id: pauseCountdownTimer
     interval: 1000
     repeat: true
@@ -438,7 +534,10 @@ Panel {
     engine.stop()
     if (testProc.running) testProc.running = false
     if (updateProc.running) updateProc.running = false
+    if (liveFeedProc.running) liveFeedProc.running = false
+    if (exportSyncProc.running) exportSyncProc.running = false
     if (toastTimer.running) toastTimer.running = false
+    if (liveFeedTimer.running) liveFeedTimer.running = false
     if (pauseCountdownTimer.running) pauseCountdownTimer.running = false
   }
 
@@ -478,7 +577,7 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
-      blocked: domainInput.activeFocus
+      blocked: domainInput.activeFocus || syncJsonInput.activeFocus
       onCloseRequested: {
         if (root.showAboutModal) {
           root.showAboutModal = false
@@ -795,6 +894,64 @@ Panel {
           }
         }
 
+        // ---------- 3-Tab Navigation Bar ----------
+        RowLayout {
+          width: parent.width
+          spacing: Style.space(6)
+
+          Repeater {
+            model: [
+              { id: "shield", label: "Shield & Profiles" },
+              { id: "radar", label: "Live DNS Radar" },
+              { id: "rules", label: "Rules & Sync" }
+            ]
+
+            delegate: BorderSurface {
+              Layout.fillWidth: true
+              implicitHeight: Style.space(32)
+              radius: Style.cornerRadius
+              color: root.activeTab === modelData.id
+                     ? root.selectedFill
+                     : Style.controlFill(false, tabMouse.containsMouse, root.foreground, root.accent)
+              borderSpec: Border.controlSpec(
+                root.activeTab === modelData.id ? "selected" : (tabMouse.containsMouse ? "hover-cursor" : "normal"),
+                root.foreground,
+                root.accent
+              )
+              clip: true
+
+              MouseArea {
+                id: tabMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                  root.activeTab = modelData.id
+                  if (modelData.id === "radar") root.refreshLiveFeed()
+                }
+              }
+
+              Text {
+                textFormat: Text.PlainText
+                anchors.centerIn: parent
+                text: modelData.label
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption - 1
+                font.bold: root.activeTab === modelData.id
+                color: root.activeTab === modelData.id ? root.accent : root.textSecondary
+                elide: Text.ElideRight
+              }
+            }
+          }
+        }
+
+        // ---------- TAB 1: Shield & Profiles ----------
+        Column {
+          id: shieldTabColumn
+          width: parent.width
+          spacing: Style.space(12)
+          visible: root.activeTab === "shield"
+
         // ---------- Key Metrics 3-Card Row ----------
         RowLayout {
           width: parent.width
@@ -958,130 +1115,58 @@ Panel {
 
         RowLayout {
           width: parent.width
-          spacing: Style.space(8)
+          spacing: Style.space(6)
 
-          // 1. Standard
-          BorderSurface {
-            Layout.fillWidth: true
-            implicitHeight: Style.space(38)
-            radius: Style.cornerRadius
-            color: root.blockingLevel === "standard"
-                   ? root.selectedFill
-                   : Style.controlFill(false, mouseStd.containsMouse, root.foreground, root.accent)
-            borderSpec: Border.controlSpec(root.blockingLevel === "standard" ? "selected" : (mouseStd.containsMouse ? "hover-cursor" : "normal"), root.foreground, root.accent)
-            clip: true
+          Repeater {
+            model: [
+              { id: "developer", label: "Developer", icon: "" },
+              { id: "standard", label: "Standard", icon: "" },
+              { id: "aggressive", label: "Aggressive", icon: "" },
+              { id: "ultimate", label: "Ultimate", icon: "" }
+            ]
 
-            MouseArea {
-              id: mouseStd
-              anchors.fill: parent
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: root.setBlockingLevel("standard")
-            }
+            delegate: BorderSurface {
+              Layout.fillWidth: true
+              implicitHeight: Style.space(38)
+              radius: Style.cornerRadius
+              color: root.blockingLevel === modelData.id
+                     ? root.selectedFill
+                     : Style.controlFill(false, lvlMouse.containsMouse, root.foreground, root.accent)
+              borderSpec: Border.controlSpec(
+                root.blockingLevel === modelData.id ? "selected" : (lvlMouse.containsMouse ? "hover-cursor" : "normal"),
+                root.foreground,
+                root.accent
+              )
+              clip: true
 
-            Row {
-              anchors.centerIn: parent
-              spacing: Style.space(6)
-
-              Text {
-                textFormat: Text.PlainText
-                text: ""
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption - 2
-                color: root.blockingLevel === "standard" ? root.accent : root.textSecondary
+              MouseArea {
+                id: lvlMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.setBlockingLevel(modelData.id)
               }
 
-              Text {
-                textFormat: Text.PlainText
-                text: "Standard"
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                font.bold: root.blockingLevel === "standard"
-                color: root.blockingLevel === "standard" ? root.foreground : root.textSecondary
-              }
-            }
-          }
+              Row {
+                anchors.centerIn: parent
+                spacing: Style.space(4)
 
-          // 2. Aggressive
-          BorderSurface {
-            Layout.fillWidth: true
-            implicitHeight: Style.space(38)
-            radius: Style.cornerRadius
-            color: root.blockingLevel === "aggressive"
-                   ? root.selectedFill
-                   : Style.controlFill(false, mouseAgg.containsMouse, root.foreground, root.accent)
-            borderSpec: Border.controlSpec(root.blockingLevel === "aggressive" ? "selected" : (mouseAgg.containsMouse ? "hover-cursor" : "normal"), root.foreground, root.accent)
-            clip: true
+                Text {
+                  textFormat: Text.PlainText
+                  text: modelData.icon
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption - 2
+                  color: root.blockingLevel === modelData.id ? root.accent : root.textSecondary
+                }
 
-            MouseArea {
-              id: mouseAgg
-              anchors.fill: parent
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: root.setBlockingLevel("aggressive")
-            }
-
-            Row {
-              anchors.centerIn: parent
-              spacing: Style.space(6)
-
-              Text {
-                textFormat: Text.PlainText
-                text: ""
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption - 2
-                color: root.blockingLevel === "aggressive" ? root.accent : root.textSecondary
-              }
-
-              Text {
-                textFormat: Text.PlainText
-                text: "Aggressive"
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                font.bold: root.blockingLevel === "aggressive"
-                color: root.blockingLevel === "aggressive" ? root.foreground : root.textSecondary
-              }
-            }
-          }
-
-          // 3. Ultimate (Anti-Popup)
-          BorderSurface {
-            Layout.fillWidth: true
-            implicitHeight: Style.space(38)
-            radius: Style.cornerRadius
-            color: root.blockingLevel === "ultimate"
-                   ? root.selectedFill
-                   : Style.controlFill(false, mouseUlt.containsMouse, root.foreground, root.accent)
-            borderSpec: Border.controlSpec(root.blockingLevel === "ultimate" ? "selected" : (mouseUlt.containsMouse ? "hover-cursor" : "normal"), root.foreground, root.accent)
-            clip: true
-
-            MouseArea {
-              id: mouseUlt
-              anchors.fill: parent
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: root.setBlockingLevel("ultimate")
-            }
-
-            Row {
-              anchors.centerIn: parent
-              spacing: Style.space(6)
-
-              Text {
-                textFormat: Text.PlainText
-                text: ""
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption - 2
-                color: root.blockingLevel === "ultimate" ? root.accent : root.textSecondary
-              }
-
-              Text {
-                textFormat: Text.PlainText
-                text: "Ultimate"
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                font.bold: root.blockingLevel === "ultimate"
-                color: root.blockingLevel === "ultimate" ? root.foreground : root.textSecondary
+                Text {
+                  textFormat: Text.PlainText
+                  text: modelData.label
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption - 1
+                  font.bold: root.blockingLevel === modelData.id
+                  color: root.blockingLevel === modelData.id ? root.foreground : root.textSecondary
+                }
               }
             }
           }
@@ -1104,7 +1189,7 @@ Panel {
 
             Text {
               textFormat: Text.PlainText
-              text: root.blockingLevel === "ultimate" ? "" : (root.blockingLevel === "aggressive" ? "" : "")
+              text: root.blockingLevel === "ultimate" ? "" : (root.blockingLevel === "aggressive" ? "" : (root.blockingLevel === "developer" ? "" : ""))
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               color: root.accent
@@ -1117,7 +1202,9 @@ Panel {
                     ? "Ultimate Shield: Full popup, redirect, telemetry, and tracking block with AI + Kernel filtering."
                     : (root.blockingLevel === "aggressive"
                        ? "Aggressive Shield: Commercial ads, behavioral trackers, popups, and telemetry blocked."
-                       : "Standard Shield: Essential ad banners and known malicious software blocked.")
+                       : (root.blockingLevel === "developer"
+                          ? "Developer Shield: Exempts sentry.io, firebaseio.com, npmjs.org, crates.io, and localhost."
+                          : "Standard Shield: Essential ad banners, phishing, and known malware blocked."))
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption - 1
               color: root.foreground
@@ -1492,6 +1579,148 @@ Panel {
               }
             }
           }
+
+          // 6. Turkish Ad Shield
+          BorderSurface {
+            width: parent.width
+            implicitHeight: Style.space(48)
+            radius: Style.cornerRadius
+            color: Style.controlFill(false, mouseTr.containsMouse, root.foreground, root.accent)
+            borderSpec: Border.controlSpec(mouseTr.containsMouse ? "hover-cursor" : "normal", root.foreground, root.accent)
+            clip: true
+
+            MouseArea {
+              id: mouseTr
+              anchors.fill: parent
+              hoverEnabled: true
+              onClicked: root.toggleCategory("turkish")
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              id: iconTr
+              anchors.left: parent.left
+              anchors.leftMargin: Style.space(12)
+              anchors.verticalCenter: parent.verticalCenter
+              width: Style.space(22)
+              horizontalAlignment: Text.AlignHCenter
+              text: ""
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.icon
+              color: root.catTurkish ? root.accent : root.textSecondary
+            }
+
+            ToggleSwitch {
+              id: toggleTr
+              anchors.right: parent.right
+              anchors.rightMargin: Style.space(12)
+              anchors.verticalCenter: parent.verticalCenter
+              checked: root.catTurkish
+              accent: root.accent
+              onToggled: root.toggleCategory("turkish")
+            }
+
+            Column {
+              anchors.left: iconTr.right
+              anchors.leftMargin: Style.space(10)
+              anchors.right: toggleTr.left
+              anchors.rightMargin: Style.space(10)
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(1)
+
+              Text {
+                textFormat: Text.PlainText
+                text: "Turkish Ad Shield"
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.body
+                font.bold: true
+                elide: Text.ElideRight
+                width: parent.width
+              }
+
+              Text {
+                textFormat: Text.PlainText
+                text: (root.statusLoaded ? root.countTurkish.toLocaleString() : "—") + " domains • Regional portals & ad networks"
+                color: root.textSecondary
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption - 1
+                elide: Text.ElideRight
+                width: parent.width
+              }
+            }
+          }
+
+          // 7. Phishing Shield
+          BorderSurface {
+            width: parent.width
+            implicitHeight: Style.space(48)
+            radius: Style.cornerRadius
+            color: Style.controlFill(false, mousePhish.containsMouse, root.foreground, root.accent)
+            borderSpec: Border.controlSpec(mousePhish.containsMouse ? "hover-cursor" : "normal", root.foreground, root.accent)
+            clip: true
+
+            MouseArea {
+              id: mousePhish
+              anchors.fill: parent
+              hoverEnabled: true
+              onClicked: root.toggleCategory("phishing")
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              id: iconPhish
+              anchors.left: parent.left
+              anchors.leftMargin: Style.space(12)
+              anchors.verticalCenter: parent.verticalCenter
+              width: Style.space(22)
+              horizontalAlignment: Text.AlignHCenter
+              text: ""
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.icon
+              color: root.catPhishing ? root.accent : root.textSecondary
+            }
+
+            ToggleSwitch {
+              id: togglePhish
+              anchors.right: parent.right
+              anchors.rightMargin: Style.space(12)
+              anchors.verticalCenter: parent.verticalCenter
+              checked: root.catPhishing
+              accent: root.accent
+              onToggled: root.toggleCategory("phishing")
+            }
+
+            Column {
+              anchors.left: iconPhish.right
+              anchors.leftMargin: Style.space(10)
+              anchors.right: togglePhish.left
+              anchors.rightMargin: Style.space(10)
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(1)
+
+              Text {
+                textFormat: Text.PlainText
+                text: "Phishing Shield"
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.body
+                font.bold: true
+                elide: Text.ElideRight
+                width: parent.width
+              }
+
+              Text {
+                textFormat: Text.PlainText
+                text: (root.statusLoaded ? root.countPhishing.toLocaleString() : "—") + " domains • Impersonation & credential lures"
+                color: root.textSecondary
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption - 1
+                elide: Text.ElideRight
+                width: parent.width
+              }
+            }
+          }
         }
 
         PanelSeparator {}
@@ -1823,15 +2052,41 @@ Panel {
             anchors.verticalCenter: parent.verticalCenter
             spacing: Style.space(1)
 
-            Text {
-              textFormat: Text.PlainText
-              text: "Kernel Netfilter Enforcement"
-              color: root.foreground
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.body
-              font.bold: true
-              elide: Text.ElideRight
+            RowLayout {
               width: parent.width
+              spacing: Style.space(6)
+
+              Text {
+                textFormat: Text.PlainText
+                text: "Kernel Netfilter Enforcement"
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.body
+                font.bold: true
+                elide: Text.ElideRight
+                Layout.fillWidth: true
+              }
+
+              BorderSurface {
+                visible: root.dohDotSafe
+                radius: Style.cornerRadius
+                color: root.selectedFill
+                borderSpec: Border.controlSpec("selected", root.foreground, root.accent)
+                implicitHeight: Style.space(18)
+                implicitWidth: dotSafeBadgeText.implicitWidth + Style.space(8)
+                clip: true
+
+                Text {
+                  id: dotSafeBadgeText
+                  textFormat: Text.PlainText
+                  anchors.centerIn: parent
+                  text: "DoT-Safe"
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption - 2
+                  font.bold: true
+                  color: root.accent
+                }
+              }
             }
 
             Text {
@@ -1846,7 +2101,238 @@ Panel {
           }
         }
 
-        PanelSeparator {}
+        // Live DNS Sinkhole Card
+        BorderSurface {
+          width: parent.width
+          implicitHeight: Style.space(52)
+          radius: Style.cornerRadius
+          color: Style.controlFill(false, mouseLiveDns.containsMouse, root.foreground, root.accent)
+          borderSpec: Border.controlSpec(mouseLiveDns.containsMouse ? "hover-cursor" : "normal", root.foreground, root.accent)
+          clip: true
+
+          MouseArea {
+            id: mouseLiveDns
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: root.toggleLiveDns()
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            id: iconLiveDns
+            anchors.left: parent.left
+            anchors.leftMargin: Style.space(12)
+            anchors.verticalCenter: parent.verticalCenter
+            width: Style.space(22)
+            horizontalAlignment: Text.AlignHCenter
+            text: "󰖟"
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.icon
+            color: root.liveDnsActive ? root.accent : (root.liveDnsEnabled ? root.warning : root.textTertiary)
+          }
+
+          ToggleSwitch {
+            id: toggleLiveDns
+            anchors.right: parent.right
+            anchors.rightMargin: Style.space(12)
+            anchors.verticalCenter: parent.verticalCenter
+            checked: root.liveDnsEnabled
+            accent: root.accent
+            onToggled: root.toggleLiveDns()
+          }
+
+          Column {
+            anchors.left: iconLiveDns.right
+            anchors.leftMargin: Style.space(10)
+            anchors.right: toggleLiveDns.left
+            anchors.rightMargin: Style.space(10)
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.space(1)
+
+            Text {
+              textFormat: Text.PlainText
+              text: "Live DNS Sinkhole"
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              font.bold: true
+              elide: Text.ElideRight
+              width: parent.width
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              text: root.liveDnsActive
+                    ? "Active on 127.0.0.1:53535 (CNAME uncloaking + DGA guard)"
+                    : (root.liveDnsEnabled ? "Enabled • Run omablock-engine --dns-daemon to bind" : "Optional local UDP/TCP proxy disabled")
+              color: root.textSecondary
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption - 1
+              elide: Text.ElideRight
+              width: parent.width
+            }
+          }
+        }
+        } // end shieldTabColumn
+
+        // ---------- TAB 2: Live DNS Radar ----------
+        Column {
+          id: radarTabColumn
+          width: parent.width
+          spacing: Style.space(8)
+          visible: root.activeTab === "radar"
+
+          RowLayout {
+            width: parent.width
+            spacing: Style.space(8)
+
+            PanelSectionHeader {
+              Layout.fillWidth: true
+              text: root.liveDnsActive ? "LIVE DNS RADAR • ACTIVE" : "LIVE DNS RADAR • STANDBY"
+              fontFamily: root.fontFamily
+            }
+
+            Button {
+              implicitHeight: Style.space(26)
+              horizontalPadding: Style.space(8)
+              bordered: true
+              iconText: ""
+              text: root.liveFeedLoading ? "Reading..." : "Refresh"
+              fontSize: Style.font.caption - 1
+              onClicked: root.refreshLiveFeed()
+            }
+          }
+
+          BorderSurface {
+            width: parent.width
+            visible: root.liveFeedEntries.length === 0
+            radius: Style.cornerRadius
+            color: root.subtleFill
+            borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
+            implicitHeight: Style.space(76)
+            clip: true
+
+            Text {
+              textFormat: Text.PlainText
+              anchors.centerIn: parent
+              width: parent.width - Style.space(20)
+              wrapMode: Text.WordWrap
+              horizontalAlignment: Text.AlignHCenter
+              text: root.liveDnsActive
+                    ? "Waiting for DNS queries on 127.0.0.1:53535 (zero-PII RAM buffer)."
+                    : "Live DNS daemon is offline. Start omablock-engine --dns-daemon to populate the Radar feed."
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption - 1
+              color: root.textSecondary
+            }
+          }
+
+          Repeater {
+            model: root.liveFeedEntries
+            delegate: BorderSurface {
+              width: radarTabColumn.width
+              implicitHeight: Style.space(52)
+              radius: Style.cornerRadius
+              color: Style.controlFill(false, false, root.foreground, root.accent)
+              borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
+              clip: true
+
+              RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: Style.space(8)
+                anchors.rightMargin: Style.space(8)
+                spacing: Style.space(6)
+
+                BorderSurface {
+                  radius: Style.cornerRadius
+                  color: (modelData.action === "dga_blocked" || modelData.action === "cname_cloaked")
+                         ? root.subtleFill
+                         : root.selectedFill
+                  borderSpec: Border.controlSpec(
+                    (modelData.action === "dga_blocked" || modelData.action === "cname_cloaked") ? "normal" : "selected",
+                    (modelData.action === "dga_blocked" || modelData.action === "cname_cloaked") ? root.urgent : root.foreground,
+                    root.accent
+                  )
+                  implicitWidth: Style.space(62)
+                  implicitHeight: Style.space(20)
+                  clip: true
+
+                  Text {
+                    textFormat: Text.PlainText
+                    anchors.centerIn: parent
+                    text: modelData.action === "cname_cloaked"
+                          ? "CNAME"
+                          : (modelData.action === "dga_blocked"
+                             ? "DGA BLK"
+                             : (modelData.action === "dga_flagged"
+                                ? "DGA FLG"
+                                : (modelData.action === "blocked" ? "BLOCKED" : "ALLOWED")))
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption - 2
+                    font.bold: true
+                    color: (modelData.action === "dga_blocked" || modelData.action === "cname_cloaked")
+                           ? root.urgent
+                           : (modelData.action === "blocked" || modelData.action === "dga_flagged"
+                              ? root.warning
+                              : root.accent)
+                  }
+                }
+
+                Column {
+                  Layout.fillWidth: true
+                  spacing: Style.space(1)
+
+                  Text {
+                    textFormat: Text.PlainText
+                    width: parent.width
+                    text: String(modelData.domain || "")
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    font.bold: true
+                    color: root.foreground
+                    elide: Text.ElideRight
+                  }
+
+                  Text {
+                    textFormat: Text.PlainText
+                    width: parent.width
+                    text: String(modelData.qtype || "A") + " • " + String(modelData.category || "")
+                          + (modelData.target ? (" -> " + String(modelData.target)) : "")
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption - 2
+                    color: root.textTertiary
+                    elide: Text.ElideRight
+                  }
+                }
+
+                Button {
+                  implicitHeight: Style.space(24)
+                  horizontalPadding: Style.space(6)
+                  bordered: true
+                  text: "Allow"
+                  fontSize: Style.font.caption - 2
+                  onClicked: root.addWhitelist(String(modelData.domain || ""))
+                }
+
+                Button {
+                  implicitHeight: Style.space(24)
+                  horizontalPadding: Style.space(6)
+                  bordered: true
+                  text: "Block"
+                  fontSize: Style.font.caption - 2
+                  onClicked: root.addBlacklist(String(modelData.domain || ""))
+                }
+              }
+            }
+          }
+        }
+
+        // ---------- TAB 3: Rules & Sync ----------
+        Column {
+          id: rulesTabColumn
+          width: parent.width
+          spacing: Style.space(10)
+          visible: root.activeTab === "rules"
 
         // ---------- Custom Whitelist & Rules Section ----------
         PanelSectionHeader {
@@ -2064,6 +2550,71 @@ Panel {
             }
           }
         }
+
+        PanelSeparator {}
+
+        PanelSectionHeader {
+          text: "BROWSER SYNC (CHROME & FIREFOX)"
+          fontFamily: root.fontFamily
+        }
+
+        BorderSurface {
+          width: parent.width
+          implicitHeight: Style.space(86)
+          radius: Style.cornerRadius
+          color: Style.controlFill(false, syncJsonInput.activeFocus, root.foreground, root.accent)
+          borderSpec: Border.controlSpec(syncJsonInput.activeFocus ? "hover-cursor" : "normal", root.foreground, root.accent)
+          clip: true
+
+          BoundedTextInput {
+            id: syncJsonInput
+            anchors.fill: parent
+            anchors.margins: Style.space(8)
+            multiline: true
+            maxLength: 65536
+            maxPasteBytes: 65536
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption - 1
+            color: root.textPrimary
+            placeholderText: "Paste omablock-sync-v2 JSON, array, or domain list..."
+            placeholderTextColor: root.textTertiary
+            Keys.onEscapePressed: (event) => {
+              event.accepted = true
+              keyCatcher.forceActiveFocus()
+            }
+            onPasteNoticeChanged: {
+              if (pasteNotice) root.showToast(pasteNotice)
+            }
+          }
+        }
+
+        RowLayout {
+          width: parent.width
+          spacing: Style.space(8)
+
+          Button {
+            Layout.fillWidth: true
+            implicitHeight: Style.space(32)
+            horizontalPadding: Style.space(6)
+            bordered: true
+            iconText: "󰆏"
+            text: "Copy Browser Sync JSON"
+            fontSize: Style.font.caption - 1
+            onClicked: root.exportBrowserSync()
+          }
+
+          Button {
+            Layout.fillWidth: true
+            implicitHeight: Style.space(32)
+            horizontalPadding: Style.space(6)
+            bordered: true
+            iconText: "󰋺"
+            text: "Import Browser Sync JSON"
+            fontSize: Style.font.caption - 1
+            onClicked: root.importBrowserSync(syncJsonInput.text)
+          }
+        }
+        } // end rulesTabColumn
 
         // ---------- Bottom Meta Footer ----------
         Text {

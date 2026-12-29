@@ -12,13 +12,14 @@ Plugin ID: ozdil.omablock
 
 ---
 
-## What's New in 1.6.0
+## What's New in 2.0.0
 
-- Omarchy 4.6 / Qt 6.12 compatibility in `Panel.qml` with qualified `Commons.Color.*` tokens, vertical bar sizing, standardized theme tokens, zero hardcoded hex colors, and full loading/error/empty/sync-pending states.
-- Hardened `omablock-dashboard` session env forwarding, `omarchy-shell ozdil.omablock toggle` dispatch, and explicit `--standalone` / `--cli` modes.
-- Safer `Theme.qml` color parsing with luminance-based light-theme detection and `XDG_STATE_HOME` support across QML, scripts, and the Rust engine.
-- Tightened security across `omablock-hosts-sync`, `build.sh`, `uninstall.sh`, Rust engine (`--proto =https`, `O_NOFOLLOW`/`O_NONBLOCK`, dangling-symlink checks, strict exit codes), and Chrome extension.
-- Added `ShellCheck` to CI alongside `cargo clippy`, `cargo test`, privileged E2E tests, and QML runtime tests.
+- **Live DNS Sinkhole & CNAME Uncloaking:** Optional local RFC 1035 UDP/TCP proxy (`omablock-engine --dns-daemon [--port <u16>]`) with a reversed-label `DomainTrie`, strict compression-loop guards, live DGA guard, answer-section `CNAME` uncloaking, and a zero-PII RAM feed (`--live-feed`).
+- **Cross-Plugin Threat & Posture Bridge:** Publishes mode-`0600` `threat_events.jsonl`, `posture.json`, and `live_feed.json` under `$XDG_RUNTIME_DIR/omablock/`.
+- **Developer Profile & Regional/Phishing Packs:** Adds `Developer` mode (exempts `sentry.io`, `firebaseio.com`, `npmjs.org`, `crates.io`, `localhost`), built-in `turkish` and `phishing` rule packs, and a 4-thread concurrent HTTPS updater with `ETag` / `If-Modified-Since` caching and SHA-256 provenance.
+- **DoT-Safe Kernel Rules & Firefox/LibreWolf DoH Policies:** Exempts `systemd-resolve` on ports `53`/`853`, expands DoH/DoT resolver IP sets (AdGuard, NextDNS, CleanBrowsing), adds optional `--enable-dns-redirect <port>` / `--disable-dns-redirect`, and extends non-clobber DoH policies to Firefox and LibreWolf.
+- **OmaBlock Shield Bridge v2.0 (Chrome & Firefox):** Deterministic MV3 builds (`extensions/build-extensions.py`) with 3,000 ad/tracker rules, 20-parameter URL tracking cleaner, beacon/annoyance shield, `alarms`-backed 15-minute pause, 10-portal Turkish cosmetic cleanup, accessible light/dark popup UI, and `omablock-sync-v2` export/import.
+- **3-Tab Omarchy 4.6 QML UI:** Shield & Profiles, Live DNS Radar (with 1-Click Allow/Block pills), and Rules & Sync in both `Panel.qml` and `qml/MainWindow.qml`.
 
 Full list: [CHANGELOG.md](CHANGELOG.md)
 
@@ -27,21 +28,23 @@ Full list: [CHANGELOG.md](CHANGELOG.md)
 ## Features
 
 - Zero Latency (< 0.1ms): Blocked domains are written to `/etc/hosts` as `0.0.0.0` sinkhole entries, which the system resolver (glibc NSS, in user space) answers locally without a middleman proxy or battery drain.
+- Optional Live DNS Sinkhole & CNAME Uncloaking: Run `omablock-engine --dns-daemon` on `127.0.0.1:53535` (UDP + TCP) for real-time trie filtering, CNAME uncloaking rewrites, live DGA checks, and the zero-PII Live DNS Radar feed.
 - Military-Grade HANCORE Defense: Deep integration of self-defense features including Self-Integrity Verification (SHA-256 binary hashing) and `prctl(PR_SET_DUMPABLE, 0)` anti-tamper.
-- Kernel Enforcement and Blackout (optional, needs `nftables`): Kernel enforcement adds an `inet omablock` nftables table that rejects DoH (443), DoT (853) and UDP DNS (53) traffic to well-known public resolvers (Cloudflare, Google, Quad9). Panic Blackout adds an `inet omablock_blackout` table that rejects all non-loopback DNS (53 and 853) until you resume the network.
+- DoT-Safe Kernel Enforcement and Blackout (optional, needs `nftables`): Kernel enforcement adds an `inet omablock` nftables table that exempts `systemd-resolve` on ports `53`/`853` (preserving Omarchy 4.6 `omarchy-dns` DoT) while rejecting direct DoH (`443`), DoT (`853`), and UDP DNS (`53`) traffic to Cloudflare, Google, Quad9, AdGuard, NextDNS, and CleanBrowsing. Panic Blackout adds an `inet omablock_blackout` table that rejects all non-loopback DNS (`53` and `853`) until you resume the network.
 - AI-Powered Threat Detection: Integrated IDN Homograph and Punycode spoofing radar via advanced DGA Classification engine to stop zero-day phishing typosquatting.
-- 79,500+ Curated Rules: Pre-bundled offline database with one-click online synchronization against StevenBlack Unified and EasyPrivacy upstream blocklists.
+- 79,500+ Curated Rules: Pre-bundled offline database with concurrent 4-thread HTTPS synchronization (`ETag` / `If-Modified-Since` caching and minimum-rule guard) against StevenBlack Unified, EasyPrivacy, HaGeZi, Turkish, and phishing upstream blocklists.
 - Fine-Grained Category Filtering:
   - Commercial Ads: DoubleClick, PageAd, Criteo, Taboola, Outbrain, popups, and video advertising networks.
   - Telemetry and Surveillance: Operating system, analytics, and third-party tracking beacons.
-  - Malware and Phishing: Known command-and-control endpoints, cryptominers, and malicious domains.
+  - Malware and Phishing: Known command-and-control endpoints, cryptominers, and impersonation lures.
+  - Turkish Ad Shield: Regional Turkish publisher ad servers and trackers.
   - Social Network Trackers: Third-party pixel trackers, audience measurement, and social widgets.
 - Live Shield Verification: In-panel live resolution diagnostics to verify protection in real time.
-- Custom Allow and Deny Lists: Instantly whitelist or blacklist specific domains with zero DNS downtime.
+- Custom Allow and Deny Lists & `omablock-sync-v2`: Instantly whitelist or blacklist specific domains and export/import allowlists with the Chrome & Firefox extensions.
 - Hardware Armor Control (experimental): The USB armor toggle only stores a flag shown in the UI. It does not block USB devices yet.
 - Monochrome Design: Native Omarchy UI styling adhering strictly to typography standards and color palette rules.
-- OmaBlock Shield Bridge (Chrome / Chromium): Native Manifest V3 extension (English and Turkish UI) that complements the hosts sinkhole with browser-level declarative rules, a per-site allow toggle, and cosmetic filtering for first-party advertising elements.
-- Hardened Rust Engine: Strict domain validation, safe atomic file replacement, file locks against concurrent edits, and bounded memory limits.
+- OmaBlock Shield Bridge v2.0 (Chrome / Chromium & Firefox / Zen / LibreWolf): Manifest V3 extensions (English and Turkish UI) with 3,000+ declarative rules, query-parameter stripping, beacon/annoyance blocking, 15-minute pause, and Turkish portal cosmetic cleanup.
+- Hardened Rust Engine: Zero new crate dependencies, strict domain validation, zero `unsafe` in `trie.rs`/`dns_proxy.rs`/`compiler.rs`, safe atomic file replacement, file locks against concurrent edits, and bounded memory limits.
 
 ---
 

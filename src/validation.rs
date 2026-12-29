@@ -14,8 +14,14 @@ pub fn validate_domain(raw: &str) -> Result<String, String> {
     }
 
     let last_label = labels[labels.len() - 1];
-    if matches!(last_label, "local" | "localhost" | "localdomain" | "lan" | "internal" | "arpa" | "test" | "invalid") {
-        return Err(format!("Domain belongs to reserved local/internal TLD: .{}", last_label));
+    if matches!(
+        last_label,
+        "local" | "localhost" | "localdomain" | "lan" | "internal" | "arpa" | "test" | "invalid"
+    ) {
+        return Err(format!(
+            "Domain belongs to reserved local/internal TLD: .{}",
+            last_label
+        ));
     }
 
     let reserved_names = [
@@ -41,7 +47,11 @@ pub fn validate_domain(raw: &str) -> Result<String, String> {
         if label.len() > 63 {
             return Err("Domain label exceeds 63 characters".to_string());
         }
-        if label.starts_with('-') || label.ends_with('-') || label.starts_with('_') || label.ends_with('_') {
+        if label.starts_with('-')
+            || label.ends_with('-')
+            || label.starts_with('_')
+            || label.ends_with('_')
+        {
             return Err("Domain label cannot start or end with a hyphen or underscore".to_string());
         }
         let is_tld = idx == labels.len() - 1;

@@ -1,7 +1,11 @@
 // The binary uses the library crate instead of compiling its own copy of every
 // module, so the code the tests cover is the code that ships.
-use omablock_engine::rules::{count_managed_hosts_rules, is_essential_domain, parse_rules_content};
-use omablock_engine::{kernel, secure_fs, self_defense, subproc, validate_domain};
+use omablock_engine::rules::{
+    count_managed_hosts_rules, is_essential_domain, parse_rules_content, BlockingLevel,
+};
+use omablock_engine::{
+    compiler, dns_proxy, kernel, secure_fs, self_defense, subproc, trie, validate_domain,
+};
 
 pub use omablock_engine::{AiClassification, AiRiskAssessment, DgaClassifier};
 pub use omablock_engine::{KernelFilterStatus, KernelNetfilter};
@@ -9,60 +13,35 @@ pub use omablock_engine::{KernelFilterStatus, KernelNetfilter};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Read, Write};
 use std::net::ToSocketAddrs;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BUILTIN_RULES: &str = include_str!("../assets/rules_builtin.txt");
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn default_true() -> bool {
     true
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum BlockingLevel {
-    Standard,
-    #[default]
-    Aggressive,
-    Ultimate,
-}
-
-impl std::str::FromStr for BlockingLevel {
-    type Err = ();
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.to_lowercase().trim() {
-            "standard" | "std" | "standart" => Ok(Self::Standard),
-            "aggressive" | "gelismis" | "advanced" => Ok(Self::Aggressive),
-            "ultimate" | "maksimum" | "max" | "popup" | "anti-popup" | "no-popup" => Ok(Self::Ultimate),
-            _ => Err(()),
-        }
+fn parse_bool_arg(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "on" | "yes" => Some(true),
+        "false" | "0" | "off" | "no" => Some(false),
+        _ => None,
     }
 }
 
-impl BlockingLevel {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Standard => "standard",
-            Self::Aggressive => "aggressive",
-            Self::Ultimate => "ultimate",
-        }
-    }
-
-    #[allow(clippy::should_implement_trait)]
-    pub fn from_str(s: &str) -> Option<Self> {
-        <Self as std::str::FromStr>::from_str(s).ok()
-    }
-
-    pub fn display_name(&self) -> &'static str {
-        match self {
-            Self::Standard => "Standard",
-            Self::Aggressive => "Aggressive",
-            Self::Ultimate => "Ultimate (Anti-Popup)",
-        }
-    }
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct BrowserSyncPayload {
+    pub schema: String,
+    pub version: String,
+    pub whitelist: Vec<String>,
+    pub strip_tracking_params: bool,
+    pub block_annoyances: bool,
 }
 
 const BUILTIN_POPUP_RULES: &[&str] = &[
@@ -269,6 +248,10 @@ pub struct CategoriesConfig {
     pub social: bool,
     #[serde(default = "default_true")]
     pub popups: bool,
+    #[serde(default = "default_true")]
+    pub turkish: bool,
+    #[serde(default = "default_true")]
+    pub phishing: bool,
 }
 
 impl Default for CategoriesConfig {
@@ -279,6 +262,8 @@ impl Default for CategoriesConfig {
             malware: true,
             social: false,
             popups: true,
+            turkish: true,
+            phishing: true,
         }
     }
 }
@@ -325,6 +310,8 @@ pub struct OmaBlockConfig {
     pub ai_protection: bool,
     #[serde(default)]
     pub kernel_enforcement: bool,
+    #[serde(default)]
+    pub live_dns_enabled: bool,
 }
 
 impl Default for OmaBlockConfig {
@@ -335,19 +322,21 @@ impl Default for OmaBlockConfig {
             categories: CategoriesConfig::default(),
             whitelist: Vec::new(),
             blacklist: Vec::new(),
-            last_updated: Some("Built-in Curated v1.0".to_string()),
+            last_updated: Some("Built-in Curated v2.0".to_string()),
             last_test: None,
             auto_update: false,
             paused_until: None,
             doh_prevention: false,
             ai_protection: true,
             kernel_enforcement: false,
+            live_dns_enabled: false,
         }
     }
 }
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct StatusOutput {
+    pub version: String,
     pub enabled: bool,
     pub blocking_level: String,
     pub active_rules: usize,
@@ -363,9 +352,12 @@ pub struct StatusOutput {
     pub paused_until: Option<u64>,
     pub pause_remaining_secs: Option<u64>,
     pub doh_prevention: bool,
+    pub doh_dot_safe: bool,
     pub ai_protection: bool,
     pub kernel_enforcement: bool,
     pub kernel_status: KernelFilterStatus,
+    pub live_dns_enabled: bool,
+    pub live_dns_active: bool,
     pub network_blackout_active: bool,
     pub usb_armor_enabled: bool,
     pub self_integrity_hash: String,
@@ -455,7 +447,8 @@ fn load_config() -> OmaBlockConfig {
                 Err(e) => {
                     // Keep the user's whitelist/blacklist recoverable instead of silently
                     // overwriting the file with defaults.
-                    let backup = path.with_file_name(format!("config.json.corrupt-{}", get_now_unix()));
+                    let backup =
+                        path.with_file_name(format!("config.json.corrupt-{}", get_now_unix()));
                     eprintln!(
                         "Warning: config.json is invalid ({}); moved to {} and starting from defaults",
                         e,
@@ -532,7 +525,16 @@ fn schedule_pause_expiry(secs: u64) -> bool {
     let unit = format!("--unit={}", PAUSE_TIMER_UNIT);
     subproc::run_cmd_bounded(
         "/usr/bin/systemd-run",
-        &["--user", "--collect", "--quiet", &unit, &on_active, "--timer-property=AccuracySec=1s", &exe, "--expire-pause"],
+        &[
+            "--user",
+            "--collect",
+            "--quiet",
+            &unit,
+            &on_active,
+            "--timer-property=AccuracySec=1s",
+            &exe,
+            "--expire-pause",
+        ],
         &envs,
         Instant::now() + Duration::from_secs(5),
         4096,
@@ -543,7 +545,8 @@ fn schedule_pause_expiry(secs: u64) -> bool {
 /// SHA-256 that build.sh recorded for the running binary, if it was installed that way.
 fn expected_install_hash() -> Option<String> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
-    let manifest = secure_fs::read_secure_file(&get_state_dir().join("install_manifest.json")).ok()?;
+    let manifest =
+        secure_fs::read_secure_file(&get_state_dir().join("install_manifest.json")).ok()?;
     let data: serde_json::Value = serde_json::from_str(&manifest).ok()?;
     let files = data.get("files")?.as_object()?;
     files.iter().find_map(|(path, digest)| {
@@ -563,7 +566,8 @@ fn ai_review_whitelist_candidate(cfg: &OmaBlockConfig, domain: &str) {
         return;
     }
     let assessment = DgaClassifier::new().assess(domain);
-    if assessment.is_suspicious && assessment.classification == AiClassification::PhishingTyposquat {
+    if assessment.is_suspicious && assessment.classification == AiClassification::PhishingTyposquat
+    {
         eprintln!(
             "Warning: '{}' looks like a phishing/typosquat domain (risk {:.2}): {}",
             domain,
@@ -572,7 +576,10 @@ fn ai_review_whitelist_candidate(cfg: &OmaBlockConfig, domain: &str) {
         );
         send_notification(
             "OmaBlock AI Warning",
-            &format!("{} looks like a phishing look-alike; whitelisted anyway", domain),
+            &format!(
+                "{} looks like a phishing look-alike; whitelisted anyway",
+                domain
+            ),
         );
     }
 }
@@ -655,7 +662,13 @@ fn run_privileged_helper(args: &[&str], max_output: usize) -> Option<Vec<u8>> {
     pk_args.extend_from_slice(args);
     // Includes the time the user needs to type a password in the polkit dialog
     let pk_deadline = Instant::now() + Duration::from_secs(90);
-    subproc::run_cmd_bounded("/usr/bin/pkexec", &pk_args, &gui_envs, pk_deadline, max_output)
+    subproc::run_cmd_bounded(
+        "/usr/bin/pkexec",
+        &pk_args,
+        &gui_envs,
+        pk_deadline,
+        max_output,
+    )
 }
 
 fn send_notification(summary: &str, body: &str) {
@@ -684,7 +697,15 @@ fn send_notification(summary: &str, body: &str) {
     if status.is_none() {
         let _ = subproc::run_cmd_bounded(
             "notify-send",
-            &["-a", "OmaBlock", "-i", "dialog-information", "--", summary, body],
+            &[
+                "-a",
+                "OmaBlock",
+                "-i",
+                "dialog-information",
+                "--",
+                summary,
+                body,
+            ],
             &extra_envs,
             deadline,
             4096,
@@ -694,13 +715,7 @@ fn send_notification(summary: &str, body: &str) {
 
 fn flush_dns_cache() {
     let deadline = Instant::now() + Duration::from_secs(3);
-    let res = subproc::run_cmd_bounded(
-        "resolvectl",
-        &["flush-caches"],
-        &[],
-        deadline,
-        4096,
-    );
+    let res = subproc::run_cmd_bounded("resolvectl", &["flush-caches"], &[], deadline, 4096);
     if res.is_none() {
         let deadline2 = Instant::now() + Duration::from_secs(3);
         let _ = subproc::run_cmd_bounded(
@@ -721,20 +736,36 @@ pub struct ParsedRules {
 fn load_all_rules() -> ParsedRules {
     let mut all_rules = HashMap::new();
     let mut category_counts: HashMap<String, usize> = HashMap::new();
-    category_counts.insert("ads".to_string(), 0);
-    category_counts.insert("telemetry".to_string(), 0);
-    category_counts.insert("malware".to_string(), 0);
-    category_counts.insert("social".to_string(), 0);
-    category_counts.insert("popups".to_string(), 0);
+    for key in [
+        "ads",
+        "telemetry",
+        "malware",
+        "social",
+        "popups",
+        "turkish",
+        "phishing",
+    ] {
+        category_counts.insert(key.to_string(), 0);
+    }
 
     // 1. Always load curated builtin rules FIRST (ensures telemetry and ad sinks exist)
     let rejected = parse_rules_content(BUILTIN_RULES, &mut all_rules);
     debug_assert_eq!(rejected, 0, "builtin rules must all be valid domains");
 
-    // 2. Load dedicated built-in popup and redirect shield rules
+    // 2. Load dedicated built-in popup, Turkish, and phishing shield packs
     for domain in BUILTIN_POPUP_RULES {
         if let Ok(valid) = validate_domain(domain) {
             all_rules.insert(valid, "popups".to_string());
+        }
+    }
+    for domain in compiler::BUILTIN_TURKISH_RULES {
+        if let Ok(valid) = validate_domain(domain) {
+            all_rules.insert(valid, "turkish".to_string());
+        }
+    }
+    for domain in compiler::BUILTIN_PHISHING_RULES {
+        if let Ok(valid) = validate_domain(domain) {
+            all_rules.insert(valid, "phishing".to_string());
         }
     }
 
@@ -744,7 +775,10 @@ fn load_all_rules() -> ParsedRules {
         if let Ok(content) = secure_fs::read_secure_file_bounded(&cached_path, 32 * 1024 * 1024) {
             let rejected = parse_rules_content(&content, &mut all_rules);
             if rejected > 0 {
-                eprintln!("OmaBlock: skipped {} invalid entries in cached rules", rejected);
+                eprintln!(
+                    "OmaBlock: skipped {} invalid entries in cached rules",
+                    rejected
+                );
             }
         }
     }
@@ -759,6 +793,135 @@ fn load_all_rules() -> ParsedRules {
         all_rules,
         category_counts,
     }
+}
+
+fn is_category_enabled(cfg: &OmaBlockConfig, cat: &str) -> bool {
+    match cfg.blocking_level {
+        BlockingLevel::Developer => match cat {
+            "ads" => cfg.categories.ads,
+            "malware" => cfg.categories.malware,
+            "turkish" => cfg.categories.turkish,
+            "phishing" => cfg.categories.phishing,
+            _ => false,
+        },
+        BlockingLevel::Standard => match cat {
+            "ads" => cfg.categories.ads,
+            "malware" => cfg.categories.malware,
+            "phishing" => cfg.categories.phishing,
+            _ => false,
+        },
+        // Ultimate turns every category on when selected (see --set-level), but the
+        // per-category toggles still apply afterwards so the UI switches are not inert.
+        BlockingLevel::Aggressive | BlockingLevel::Ultimate => match cat {
+            "ads" => cfg.categories.ads,
+            "telemetry" => cfg.categories.telemetry,
+            "malware" => cfg.categories.malware,
+            "social" => cfg.categories.social,
+            "popups" => cfg.categories.popups,
+            "turkish" => cfg.categories.turkish,
+            "phishing" => cfg.categories.phishing,
+            _ => true,
+        },
+    }
+}
+
+fn emit_posture_snapshot(cfg: &OmaBlockConfig, active_rules: usize) -> dns_proxy::PostureSnapshot {
+    let rt = secure_fs::runtime_dir();
+    let now = get_now_unix();
+    let posture = dns_proxy::PostureSnapshot {
+        enabled: cfg.enabled,
+        version: APP_VERSION.to_string(),
+        blocking_level: cfg.blocking_level.as_str().to_string(),
+        live_dns_active: dns_proxy::is_live_dns_active_in(&rt, now),
+        ai_protection: cfg.ai_protection,
+        doh_dot_safe: true,
+        active_rules,
+        updated_at: now,
+    };
+    let _ = dns_proxy::write_posture(&rt, &posture);
+    posture
+}
+
+fn build_filter_tries(
+    cfg: &OmaBlockConfig,
+    rules: &ParsedRules,
+) -> (trie::DomainTrie, trie::DomainTrie) {
+    let mut block_trie = trie::DomainTrie::new();
+    let mut allow_trie = trie::DomainTrie::new();
+    for wl in &cfg.whitelist {
+        allow_trie.insert_wildcard(wl, trie::RuleCategory::Custom);
+    }
+    if cfg.blocking_level == BlockingLevel::Developer {
+        for dev_domain in compiler::DEVELOPER_EXEMPT_DOMAINS {
+            allow_trie.insert_wildcard(dev_domain, trie::RuleCategory::Custom);
+        }
+    }
+    if cfg.enabled {
+        for (domain, cat) in &rules.all_rules {
+            if !is_category_enabled(cfg, cat.as_str()) || is_essential_domain(domain) {
+                continue;
+            }
+            if cfg.blocking_level == BlockingLevel::Developer
+                && compiler::is_developer_exempt(domain)
+            {
+                continue;
+            }
+            block_trie.insert_wildcard(domain, trie::RuleCategory::from_label(cat));
+        }
+        for bl in &cfg.blacklist {
+            block_trie.insert_wildcard(bl, trie::RuleCategory::Custom);
+        }
+    }
+    (block_trie, allow_trie)
+}
+
+/// Parses Browser Sync import payload: accepts full `omablock-sync-v2` JSON object,
+/// plain JSON array of domain strings, or newline-separated domain list.
+/// Returns `(valid_domains, rejected_count)`.
+fn parse_browser_sync_input(raw: &str) -> (Vec<String>, usize) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let candidates: Vec<String> = if trimmed.starts_with('{') {
+        match serde_json::from_str::<serde_json::Value>(trimmed) {
+            Ok(val) => match val.get("whitelist").and_then(|v| v.as_array()) {
+                Some(arr) => arr
+                    .iter()
+                    .filter_map(|item| item.as_str().map(ToString::to_string))
+                    .collect(),
+                None => return (Vec::new(), 1),
+            },
+            Err(_) => return (Vec::new(), 1),
+        }
+    } else if trimmed.starts_with('[') {
+        match serde_json::from_str::<Vec<String>>(trimmed) {
+            Ok(arr) => arr,
+            Err(_) => return (Vec::new(), 1),
+        }
+    } else {
+        trimmed
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(ToString::to_string)
+            .collect()
+    };
+
+    let mut valid = Vec::new();
+    let mut rejected = 0usize;
+    let mut seen = HashSet::new();
+    for entry in candidates {
+        match validate_domain(&entry) {
+            Ok(d) => {
+                if seen.insert(d.clone()) {
+                    valid.push(d);
+                }
+            }
+            Err(_) => rejected += 1,
+        }
+    }
+    (valid, rejected)
 }
 
 /// Number of IPv4 sinkhole entries OmaBlock currently has in /etc/hosts.
@@ -777,7 +940,7 @@ fn count_system_hosts_rules() -> usize {
 }
 
 #[cfg(test)]
-pub fn is_system_hosts_active_from_reader<R: BufRead>(reader: R) -> bool {
+pub fn is_system_hosts_active_from_reader<R: std::io::BufRead>(reader: R) -> bool {
     let mut inside_block = false;
     let mut rule_count = 0;
     for line in reader.lines().map_while(Result::ok) {
@@ -814,6 +977,7 @@ fn sync_system_hosts(cfg: &OmaBlockConfig, rules: &ParsedRules) -> usize {
         if run_privileged_helper(&["--clear"], 16384).is_none() {
             SYNC_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        emit_posture_snapshot(cfg, 0);
         return 0;
     }
 
@@ -823,25 +987,11 @@ fn sync_system_hosts(cfg: &OmaBlockConfig, rules: &ParsedRules) -> usize {
     let mut active_domains: HashSet<String> = HashSet::new();
 
     for (domain, cat) in &rules.all_rules {
-        let is_cat_enabled = match cfg.blocking_level {
-            BlockingLevel::Standard => match cat.as_str() {
-                "ads" => cfg.categories.ads,
-                "malware" => cfg.categories.malware,
-                _ => false,
-            },
-            // Ultimate turns every category on when selected (see --set-level), but the
-            // per-category toggles still apply afterwards so the UI switches are not inert.
-            BlockingLevel::Aggressive | BlockingLevel::Ultimate => match cat.as_str() {
-                "ads" => cfg.categories.ads,
-                "telemetry" => cfg.categories.telemetry,
-                "malware" => cfg.categories.malware,
-                "social" => cfg.categories.social,
-                "popups" => cfg.categories.popups,
-                _ => true,
-            },
-        };
+        let is_cat_enabled = is_category_enabled(cfg, cat.as_str());
+        let dev_exempt =
+            cfg.blocking_level == BlockingLevel::Developer && compiler::is_developer_exempt(domain);
 
-        if is_cat_enabled && !is_essential_domain(domain) {
+        if is_cat_enabled && !is_essential_domain(domain) && !dev_exempt {
             let mut whitelisted = whitelist_set.contains(domain);
             if !whitelisted {
                 for suffix in &wl_suffixes {
@@ -888,7 +1038,8 @@ fn sync_system_hosts(cfg: &OmaBlockConfig, rules: &ParsedRules) -> usize {
         ];
         for d in &doh_domains {
             // A DoH resolver the user explicitly whitelisted stays reachable
-            let whitelisted = whitelist_set.contains(*d) || wl_suffixes.iter().any(|s| d.ends_with(s.as_str()));
+            let whitelisted =
+                whitelist_set.contains(*d) || wl_suffixes.iter().any(|s| d.ends_with(s.as_str()));
             if !whitelisted {
                 active_domains.insert(d.to_string());
             }
@@ -918,12 +1069,15 @@ fn sync_system_hosts(cfg: &OmaBlockConfig, rules: &ParsedRules) -> usize {
     let res = run_privileged_helper(&args, 32768);
 
     if res.is_some() {
-        active_domains.len()
+        let count = active_domains.len();
+        emit_posture_snapshot(cfg, count);
+        count
     } else {
         if !HELPER_MISSING.load(std::sync::atomic::Ordering::Relaxed) {
             eprintln!("Warning: omablock-hosts-sync --apply failed or timed out");
             SYNC_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        emit_posture_snapshot(cfg, count_system_hosts_rules());
         0
     }
 }
@@ -1027,115 +1181,39 @@ fn run_verification_test(cfg: &mut OmaBlockConfig, _rules: &ParsedRules) -> Test
 }
 
 fn update_blocklists_online(cfg: &mut OmaBlockConfig, rules: &mut ParsedRules) -> bool {
+    let state_dir = get_state_dir();
     let cached_path = get_cached_rules_path();
-    let temp_download = get_state_dir().join("download_hosts.tmp");
+    let result = compiler::fetch_online_feeds(&state_dir, compiler::ONLINE_FEED_SOURCES);
 
-    let urls: Vec<(&str, &str)> = vec![
-        ("https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/popupads-onlydomains.txt", "popups"),
-        ("https://v.firebog.net/hosts/Admiral.txt", "popups"),
-        ("https://raw.githubusercontent.com/FadeMind/hosts.extras/master/add.Spam/hosts", "popups"),
-        ("https://raw.githubusercontent.com/FadeMind/hosts.extras/master/add.Risk/hosts", "malware"),
-        // HaGeZi Ultimate also covers first-party telemetry that sites rely on, so it is not
-        // part of Standard (ads + malware); Aggressive and Ultimate include it via telemetry
-        ("https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/ultimate-onlydomains.txt", "telemetry"),
-        ("https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts", "ads"),
-        ("https://v.firebog.net/hosts/Easyprivacy.txt", "telemetry"),
-        ("https://v.firebog.net/hosts/AdguardDNS.txt", "ads"),
-    ];
-
-    let mut new_domains = HashMap::new();
-
-    for (url, default_cat) in urls {
-        // Ensure no pre-existing file or symlink exists before curl writes to it
-        let _ = fs::remove_file(&temp_download);
-
-        let temp_str = match temp_download.to_str() {
-            Some(s) => s,
-            None => continue,
-        };
-
-        let deadline = Instant::now() + Duration::from_secs(20);
-        let status = subproc::run_cmd_bounded(
-            "curl",
-            // Cap each list and restrict to HTTPS (including redirects) so a hostile response cannot fill disk or downgrade protocol
-            &[
-                "-sSL",
-                "--proto",
-                "=https",
-                "--proto-redir",
-                "=https",
-                "--max-time",
-                "18",
-                "--max-filesize",
-                "52428800",
-                url,
-                "-o",
-                temp_str,
-            ],
-            &[],
-            deadline,
-            4096,
-        );
-
-        if status.is_some() {
-            use std::os::unix::fs::OpenOptionsExt;
-            let opened = std::fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-                .open(&temp_download);
-            if let Ok(f) = opened {
-                if !f.metadata().map(|m| m.is_file()).unwrap_or(false) {
-                    let _ = fs::remove_file(&temp_download);
-                    continue;
-                }
-                let reader = BufReader::new(f);
-                for line in reader.lines().map_while(Result::ok) {
-                    let line = line.trim();
-                    if line.is_empty() || line.starts_with('#') || line.starts_with('!') || line.starts_with('/') {
-                        continue;
-                    }
-                    let parts: Vec<&str> = line.split_whitespace().collect();
-                    let (domain, cat) = if parts.len() >= 2 && (parts[0] == "0.0.0.0" || parts[0] == "127.0.0.1") {
-                        (parts[1].to_lowercase(), default_cat)
-                    } else if parts.len() == 1 {
-                        (parts[0].to_lowercase(), default_cat)
-                    } else {
-                        continue;
-                    };
-
-                    if domain != "0.0.0.0" && domain != "localhost" && !domain.is_empty() {
-                        if let Ok(valid_d) = validate_domain(&domain) {
-                            new_domains.insert(valid_d, cat.to_string());
-                            if new_domains.len() >= 500_000 {
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let _ = fs::remove_file(&temp_download);
-        if new_domains.len() >= 500_000 {
-            break;
-        }
+    if let Err(e) = compiler::save_feeds_meta(&state_dir, &result.metadata) {
+        eprintln!("Warning: Failed to save feeds metadata: {}", e);
     }
 
-    if new_domains.len() > 1000 {
-        let mut out_buf = Vec::with_capacity(new_domains.len().saturating_mul(32));
-        for (d, c) in &new_domains {
+    let all_not_modified = result.fetched_count == 0
+        && result.failed_count == 0
+        && result.not_modified_count == compiler::ONLINE_FEED_SOURCES.len();
+
+    if all_not_modified {
+        send_notification("OmaBlock Update", "Blocklists are already up to date");
+        return true;
+    }
+
+    if result.should_replace_cache {
+        let mut out_buf = Vec::with_capacity(result.domains.len().saturating_mul(32));
+        for (d, c) in &result.domains {
             let _ = writeln!(out_buf, "{} {}", c, d);
         }
 
         if let Err(e) = secure_fs::atomic_write_secure(&cached_path, &out_buf) {
             eprintln!("Warning: Failed to write cached rules: {}", e);
+            return false;
         }
 
         // The download can take minutes; reload the config under the lock so changes
         // made meanwhile (e.g. a whitelist entry added from the panel) are not overwritten.
         let _lock = acquire_config_lock();
         *cfg = load_config();
-        let now_str = get_current_timestamp();
-        cfg.last_updated = Some(now_str);
+        cfg.last_updated = Some(get_current_timestamp());
         save_config(cfg);
 
         *rules = load_all_rules();
@@ -1144,10 +1222,20 @@ fn update_blocklists_online(cfg: &mut OmaBlockConfig, rules: &mut ParsedRules) -
         }
         send_notification(
             "OmaBlock Updated",
-            &format!("Loaded {} domains from upstream blocklists", new_domains.len()),
+            &format!(
+                "Loaded {} domains from upstream blocklists ({} updated, {} unchanged)",
+                result.domains.len(),
+                result.fetched_count,
+                result.not_modified_count
+            ),
         );
         true
     } else {
+        eprintln!(
+            "Warning: Online update did not meet minimum rule threshold ({} < {}); keeping existing cache",
+            result.domains.len(),
+            compiler::MIN_ONLINE_RULES
+        );
         send_notification("OmaBlock Update", "Failed to reach blocklist servers");
         false
     }
@@ -1155,17 +1243,46 @@ fn update_blocklists_online(cfg: &mut OmaBlockConfig, rules: &mut ParsedRules) -
 
 fn main() {
     let _ = self_defense::enforce_anti_tamper();
-    
+
     let args: Vec<String> = std::env::args().collect();
     let command = args.get(1).map(String::as_str).unwrap_or("--status");
-    let is_status = matches!(command, "--status" | "--json");
-    // Status polls stay lock-free; long downloads lock only around their final save.
-    let _config_lock = if is_status || matches!(command, "--update" | "--startup") {
+    if matches!(command, "--version" | "-V") {
+        println!("omablock-engine {}", APP_VERSION);
+        return;
+    }
+    let is_status = matches!(
+        command,
+        "--status" | "--json" | "--live-feed" | "--export-browser-sync"
+    );
+    // Status polls stay lock-free; long downloads and daemon lock only around their own resources.
+    let _config_lock = if is_status || matches!(command, "--update" | "--startup" | "--dns-daemon")
+    {
         None
     } else {
         acquire_config_lock()
     };
     let mut cfg = load_config();
+    if command == "--live-feed" {
+        let feed = dns_proxy::read_live_feed(&secure_fs::runtime_dir());
+        if let Ok(json) = serde_json::to_string_pretty(&feed) {
+            println!("{}", json);
+        }
+        return;
+    }
+    if command == "--export-browser-sync" {
+        let payload = BrowserSyncPayload {
+            schema: "omablock-sync-v2".to_string(),
+            version: APP_VERSION.to_string(),
+            whitelist: cfg.whitelist.clone(),
+            strip_tracking_params: true,
+            block_annoyances: true,
+        };
+        if let Ok(json) = serde_json::to_string_pretty(&payload) {
+            println!("{}", json);
+        }
+        return;
+    }
+
     let mut rules = load_all_rules();
     if is_status && expire_pause_if_due(&mut cfg.clone(), get_now_unix()) {
         // A status poll noticed the pause ended: take the lock and re-check on fresh state
@@ -1178,7 +1295,7 @@ fn main() {
         let _lock = acquire_config_lock();
         cfg = load_config();
         let _ = check_pause_expiry(&mut cfg, &rules);
-    } else if !is_status {
+    } else if !is_status && command != "--dns-daemon" {
         let _ = check_pause_expiry(&mut cfg, &rules);
     }
 
@@ -1186,21 +1303,23 @@ fn main() {
         let enforced = count_system_hosts_rules();
         let system_active = enforced > 0;
         let active_count = if cfg.enabled { enforced } else { 0 };
+        let posture = emit_posture_snapshot(&cfg, active_count);
 
         let now = get_now_unix();
-        let pause_remaining = cfg.paused_until.and_then(|u| {
-            if u > now {
-                Some(u - now)
-            } else {
-                None
-            }
-        });
+        let pause_remaining = cfg
+            .paused_until
+            .and_then(|u| if u > now { Some(u - now) } else { None });
 
         // Derived from the whitelist itself, so the alert stays on while any look-alike
         // domain is still whitelisted and clears once the last one is removed
-        let idn_detected = cfg.ai_protection && cfg.whitelist.iter().any(|d| DgaClassifier::detect_idn_homograph(d));
+        let idn_detected = cfg.ai_protection
+            && cfg
+                .whitelist
+                .iter()
+                .any(|d| DgaClassifier::detect_idn_homograph(d));
 
         let output = StatusOutput {
+            version: APP_VERSION.to_string(),
             enabled: cfg.enabled,
             blocking_level: cfg.blocking_level.as_str().to_string(),
             active_rules: active_count,
@@ -1209,16 +1328,21 @@ fn main() {
             category_counts: rules.category_counts.clone(),
             whitelist: cfg.whitelist.clone(),
             blacklist: cfg.blacklist.clone(),
-            last_updated: cfg.last_updated.unwrap_or_else(|| "Curated v1.0".to_string()),
+            last_updated: cfg
+                .last_updated
+                .unwrap_or_else(|| "Built-in Curated v2.0".to_string()),
             last_test: cfg.last_test.clone(),
             system_hosts_active: system_active,
             auto_update: cfg.auto_update,
             paused_until: cfg.paused_until,
             pause_remaining_secs: pause_remaining,
             doh_prevention: cfg.doh_prevention,
+            doh_dot_safe: posture.doh_dot_safe,
             ai_protection: cfg.ai_protection,
             kernel_enforcement: cfg.kernel_enforcement,
             kernel_status: kernel::KernelNetfilter::query_status(),
+            live_dns_enabled: cfg.live_dns_enabled,
+            live_dns_active: posture.live_dns_active,
             network_blackout_active: kernel::KernelNetfilter::is_network_blackout_active(),
             usb_armor_enabled: kernel::KernelNetfilter::is_usb_armor_enabled(),
             self_integrity_hash: self_defense::calculate_self_exe_sha256().unwrap_or_default(),
@@ -1278,6 +1402,8 @@ fn main() {
                     "malware" => cfg.categories.malware = !cfg.categories.malware,
                     "social" => cfg.categories.social = !cfg.categories.social,
                     "popups" | "popup" => cfg.categories.popups = !cfg.categories.popups,
+                    "turkish" | "tr" => cfg.categories.turkish = !cfg.categories.turkish,
+                    "phishing" | "phish" => cfg.categories.phishing = !cfg.categories.phishing,
                     _ => {
                         eprintln!("Unknown category: {}", cat);
                         std::process::exit(2);
@@ -1286,6 +1412,8 @@ fn main() {
                 save_config(&cfg);
                 if cfg.enabled {
                     sync_system_hosts(&cfg, &rules);
+                } else {
+                    emit_posture_snapshot(&cfg, 0);
                 }
                 println!("Category '{}' toggled.", cat);
             }
@@ -1411,7 +1539,10 @@ fn main() {
                 cfg = load_config();
                 if cfg.enabled {
                     let synced = sync_system_hosts(&cfg, &rules);
-                    println!("System hosts shield verified and synced ({} rules active).", synced);
+                    println!(
+                        "System hosts shield verified and synced ({} rules active).",
+                        synced
+                    );
                 }
             }
             if cfg.auto_update {
@@ -1484,13 +1615,16 @@ fn main() {
             if cfg.enabled {
                 sync_system_hosts(&cfg, &rules);
             }
-            println!("Browser DoH bypass prevention set to: {}", cfg.doh_prevention);
+            println!(
+                "Browser DoH bypass prevention set to: {}",
+                cfg.doh_prevention
+            );
         }
         "--set-level" => {
             if args.len() > 2 {
                 if let Some(level) = BlockingLevel::from_str(&args[2]) {
-                    let leaving_ultimate =
-                        cfg.blocking_level == BlockingLevel::Ultimate && level != BlockingLevel::Ultimate;
+                    let leaving_ultimate = cfg.blocking_level == BlockingLevel::Ultimate
+                        && level != BlockingLevel::Ultimate;
                     cfg.blocking_level = level;
                     if leaving_ultimate {
                         // Undo what the Ultimate preset switched on; the user can re-enable them
@@ -1498,12 +1632,23 @@ fn main() {
                         cfg.kernel_enforcement = false;
                     }
                     match level {
+                        BlockingLevel::Developer => {
+                            cfg.categories.ads = true;
+                            cfg.categories.malware = true;
+                            cfg.categories.telemetry = false;
+                            cfg.categories.social = false;
+                            cfg.categories.popups = false;
+                            cfg.categories.turkish = true;
+                            cfg.categories.phishing = true;
+                        }
                         BlockingLevel::Standard => {
                             cfg.categories.ads = true;
                             cfg.categories.malware = true;
                             cfg.categories.telemetry = false;
                             cfg.categories.social = false;
                             cfg.categories.popups = false;
+                            cfg.categories.turkish = true;
+                            cfg.categories.phishing = true;
                         }
                         BlockingLevel::Aggressive => {
                             cfg.categories.ads = true;
@@ -1511,6 +1656,8 @@ fn main() {
                             cfg.categories.telemetry = true;
                             cfg.categories.social = false;
                             cfg.categories.popups = true;
+                            cfg.categories.turkish = true;
+                            cfg.categories.phishing = true;
                         }
                         BlockingLevel::Ultimate => {
                             cfg.categories.ads = true;
@@ -1518,6 +1665,8 @@ fn main() {
                             cfg.categories.telemetry = true;
                             cfg.categories.social = true;
                             cfg.categories.popups = true;
+                            cfg.categories.turkish = true;
+                            cfg.categories.phishing = true;
                             cfg.doh_prevention = true;
                             cfg.ai_protection = true;
                             cfg.kernel_enforcement = true;
@@ -1527,19 +1676,30 @@ fn main() {
                     let count = if cfg.enabled {
                         sync_system_hosts(&cfg, &rules)
                     } else {
+                        emit_posture_snapshot(&cfg, 0);
                         0
                     };
                     send_notification(
                         "OmaBlock Shield Level Updated",
-                        &format!("Shield level set to {} ({} rules active)", level.display_name(), count),
+                        &format!(
+                            "Shield level set to {} ({} rules active)",
+                            level.display_name(),
+                            count
+                        ),
                     );
-                    println!("Blocking level set to: {} ({} active rules)", level.as_str(), count);
+                    println!(
+                        "Blocking level set to: {} ({} active rules)",
+                        level.as_str(),
+                        count
+                    );
                 } else {
-                    eprintln!("Invalid level: '{}'. Choose from: standard, aggressive, ultimate", args[2]);
+                    eprintln!("Invalid level: '{}'. Choose from: developer, standard, aggressive, ultimate", args[2]);
                     std::process::exit(2);
                 }
             } else {
-                eprintln!("Usage: omablock-engine --set-level <standard|aggressive|ultimate>");
+                eprintln!(
+                    "Usage: omablock-engine --set-level <developer|standard|aggressive|ultimate>"
+                );
             }
         }
         "--level" => {
@@ -1548,7 +1708,18 @@ fn main() {
         "--toggle-ai" | "toggle-ai" => {
             cfg.ai_protection = !cfg.ai_protection;
             save_config(&cfg);
-            println!("AI DGA and Phishing protection set to: {}", cfg.ai_protection);
+            emit_posture_snapshot(
+                &cfg,
+                if cfg.enabled {
+                    count_system_hosts_rules()
+                } else {
+                    0
+                },
+            );
+            println!(
+                "AI DGA and Phishing protection set to: {}",
+                cfg.ai_protection
+            );
         }
         "--toggle-kernel" | "toggle-kernel" => {
             cfg.kernel_enforcement = !cfg.kernel_enforcement;
@@ -1556,7 +1727,10 @@ fn main() {
             if cfg.enabled {
                 sync_system_hosts(&cfg, &rules);
             }
-            println!("Kernel Netfilter enforcement set to: {}", cfg.kernel_enforcement);
+            println!(
+                "Kernel Netfilter enforcement set to: {}",
+                cfg.kernel_enforcement
+            );
         }
         "--ai-inspect" | "ai-inspect" => {
             if args.len() > 2 {
@@ -1614,7 +1788,9 @@ fn main() {
             println!("INTEGRITY_HASH: {}", hash);
             // Compare with the hash build.sh recorded at install time
             match expected_install_hash() {
-                Some(expected) if self_defense::constant_time_eq(expected.as_bytes(), hash.as_bytes()) => {
+                Some(expected)
+                    if self_defense::constant_time_eq(expected.as_bytes(), hash.as_bytes()) =>
+                {
                     println!("STATUS: OK (matches install manifest)");
                 }
                 Some(_) => {
@@ -1645,10 +1821,174 @@ fn main() {
         }
         "--toggle-usb-armor" | "toggle-usb-armor" => {
             let status = kernel::KernelNetfilter::toggle_usb_armor();
-            println!("USB Armor flag set to: {} (experimental: no USB devices are blocked yet)", status);
+            println!(
+                "USB Armor flag set to: {} (experimental: no USB devices are blocked yet)",
+                status
+            );
+        }
+        "--set-cat-turkish" => {
+            let Some(val) = args.get(2).and_then(|s| parse_bool_arg(s)) else {
+                eprintln!("Usage: omablock-engine --set-cat-turkish <true|false>");
+                std::process::exit(2);
+            };
+            cfg.categories.turkish = val;
+            save_config(&cfg);
+            if cfg.enabled {
+                sync_system_hosts(&cfg, &rules);
+            } else {
+                emit_posture_snapshot(&cfg, 0);
+            }
+            println!("Turkish ad shield set to: {}", cfg.categories.turkish);
+        }
+        "--set-cat-phishing" => {
+            let Some(val) = args.get(2).and_then(|s| parse_bool_arg(s)) else {
+                eprintln!("Usage: omablock-engine --set-cat-phishing <true|false>");
+                std::process::exit(2);
+            };
+            cfg.categories.phishing = val;
+            save_config(&cfg);
+            if cfg.enabled {
+                sync_system_hosts(&cfg, &rules);
+            } else {
+                emit_posture_snapshot(&cfg, 0);
+            }
+            println!("Phishing shield set to: {}", cfg.categories.phishing);
+        }
+        "--set-live-dns" => {
+            let Some(val) = args.get(2).and_then(|s| parse_bool_arg(s)) else {
+                eprintln!("Usage: omablock-engine --set-live-dns <true|false>");
+                std::process::exit(2);
+            };
+            cfg.live_dns_enabled = val;
+            save_config(&cfg);
+            let active_count = if cfg.enabled {
+                count_system_hosts_rules()
+            } else {
+                0
+            };
+            let posture = emit_posture_snapshot(&cfg, active_count);
+            if !val && posture.live_dns_active {
+                let _ = run_privileged_helper(&["--disable-dns-redirect"], 4096);
+            }
+            println!(
+                "Live DNS sinkhole preference set to: {}",
+                cfg.live_dns_enabled
+            );
+        }
+        "--emit-posture" => {
+            let active_count = if cfg.enabled {
+                count_system_hosts_rules()
+            } else {
+                0
+            };
+            let posture = emit_posture_snapshot(&cfg, active_count);
+            if let Ok(json) = serde_json::to_string_pretty(&posture) {
+                println!("{}", json);
+            }
+        }
+        "--import-browser-sync" => {
+            let raw_input = match args.get(2).map(String::as_str) {
+                Some("-") | None => {
+                    let mut buf = String::new();
+                    let _ = std::io::stdin().take(256 * 1024).read_to_string(&mut buf);
+                    buf
+                }
+                Some(arg) => {
+                    if arg.len() > 256 * 1024 {
+                        eprintln!("Import payload exceeds 256 KiB limit");
+                        std::process::exit(2);
+                    }
+                    arg.to_string()
+                }
+            };
+            let (domains, rejected) = parse_browser_sync_input(&raw_input);
+            let mut imported = 0usize;
+            for d in domains {
+                if !cfg.whitelist.contains(&d) {
+                    ai_review_whitelist_candidate(&cfg, &d);
+                    cfg.whitelist.push(d);
+                    imported += 1;
+                }
+            }
+            if imported > 0 {
+                save_config(&cfg);
+                if cfg.enabled {
+                    sync_system_hosts(&cfg, &rules);
+                } else {
+                    emit_posture_snapshot(&cfg, 0);
+                }
+            }
+            let summary = serde_json::json!({
+                "imported": imported,
+                "rejected": rejected,
+                "whitelist_total": cfg.whitelist.len(),
+            });
+            println!("{}", summary);
+        }
+        "--dns-daemon" => {
+            let mut port = dns_proxy::DEFAULT_DNS_PORT;
+            let mut i = 2usize;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--port" => {
+                        let Some(raw_port) = args.get(i + 1) else {
+                            eprintln!("Usage: omablock-engine --dns-daemon [--port <1024-65535>]");
+                            std::process::exit(2);
+                        };
+                        match raw_port.parse::<u16>() {
+                            Ok(p) if p >= 1024 => port = p,
+                            _ => {
+                                eprintln!(
+                                    "Invalid DNS daemon port: '{}' (expected 1024-65535)",
+                                    raw_port
+                                );
+                                std::process::exit(2);
+                            }
+                        }
+                        i += 2;
+                    }
+                    other => {
+                        eprintln!("Unknown --dns-daemon option: {}", other);
+                        std::process::exit(2);
+                    }
+                }
+            }
+            let (block_trie, allow_trie) = build_filter_tries(&cfg, &rules);
+            let active_rules = block_trie.len();
+            let filter = Arc::new(dns_proxy::FilterSnapshot {
+                block_trie,
+                allow_trie,
+                ai_protection: cfg.ai_protection,
+                classifier: DgaClassifier::new(),
+            });
+            let posture = dns_proxy::PostureSnapshot {
+                enabled: cfg.enabled,
+                version: APP_VERSION.to_string(),
+                blocking_level: cfg.blocking_level.as_str().to_string(),
+                live_dns_active: true,
+                ai_protection: cfg.ai_protection,
+                doh_dot_safe: true,
+                active_rules,
+                updated_at: get_now_unix(),
+            };
+            let upstreams = dns_proxy::discover_upstreams();
+            let stop = Arc::new(AtomicBool::new(false));
+            if let Err(e) = dns_proxy::run_dns_daemon(
+                dns_proxy::DnsDaemonConfig {
+                    port,
+                    runtime_dir: secure_fs::runtime_dir(),
+                    filter,
+                    initial_posture: posture,
+                    upstreams,
+                },
+                stop,
+            ) {
+                eprintln!("DNS daemon error: {}", e);
+                std::process::exit(1);
+            }
         }
         _ => {
-            eprintln!("Usage: omablock-engine [--status|--json|--enable|--disable|--toggle|--set-level <standard|aggressive|ultimate>|--level|--toggle-category <cat>|--whitelist-add <d>|--whitelist-remove <d>|--blacklist-add <d>|--blacklist-remove <d>|--toggle-ai|--toggle-kernel|ai-inspect <domain>|ai-scan|kernel-status|kernel-ruleset|verify-integrity|--toggle-auto-update|--set-auto-update <bool>|--pause <mins>|--resume|--expire-pause|--panic-blackout|--resume-network|--restore-hosts|--toggle-usb-armor|--toggle-doh-guard|--startup|--test|--update|--flush]");
+            eprintln!("Usage: omablock-engine [--version|--status|--json|--enable|--disable|--toggle|--set-level <developer|standard|aggressive|ultimate>|--level|--toggle-category <cat>|--set-cat-turkish <bool>|--set-cat-phishing <bool>|--set-live-dns <bool>|--dns-daemon [--port <u16>]|--live-feed|--export-browser-sync|--import-browser-sync [<input>]|--emit-posture|--whitelist-add <d>|--whitelist-remove <d>|--blacklist-add <d>|--blacklist-remove <d>|--toggle-ai|--toggle-kernel|ai-inspect <domain>|ai-scan|kernel-status|kernel-ruleset|verify-integrity|--toggle-auto-update|--set-auto-update <bool>|--pause <mins>|--resume|--expire-pause|--panic-blackout|--resume-network|--restore-hosts|--toggle-usb-armor|--toggle-doh-guard|--startup|--test|--update|--flush]");
             std::process::exit(2);
         }
     }
@@ -1798,7 +2138,10 @@ mod tests {
     fn test_count_system_hosts_rules_reader() {
         let hosts = "127.0.0.1 localhost\n# --- BEGIN OMABLOCK MANAGED RULES ---\n# banner\n0.0.0.0 a.com\n0.0.0.0 dns.google\n:: dns.google\n# --- END OMABLOCK MANAGED RULES ---\n0.0.0.0 user-entry.com\n";
         assert_eq!(count_managed_hosts_rules(hosts.as_bytes()), 2);
-        assert_eq!(count_managed_hosts_rules("127.0.0.1 localhost\n".as_bytes()), 0);
+        assert_eq!(
+            count_managed_hosts_rules("127.0.0.1 localhost\n".as_bytes()),
+            0
+        );
         // A non-UTF-8 comment before the block must not hide the managed entries
         let mut latin1 = b"# caf\xe9\n".to_vec();
         latin1.extend_from_slice(hosts.as_bytes());
@@ -1820,24 +2163,79 @@ mod tests {
     #[test]
     fn test_blocking_level_parsing_and_defaults() {
         assert_eq!(BlockingLevel::default(), BlockingLevel::Aggressive);
-        assert_eq!(BlockingLevel::from_str("standard"), Some(BlockingLevel::Standard));
-        assert_eq!(BlockingLevel::from_str("standart"), Some(BlockingLevel::Standard));
-        assert_eq!(BlockingLevel::from_str("aggressive"), Some(BlockingLevel::Aggressive));
-        assert_eq!(BlockingLevel::from_str("gelismis"), Some(BlockingLevel::Aggressive));
-        assert_eq!(BlockingLevel::from_str("ultimate"), Some(BlockingLevel::Ultimate));
-        assert_eq!(BlockingLevel::from_str("maksimum"), Some(BlockingLevel::Ultimate));
-        assert_eq!(BlockingLevel::from_str("anti-popup"), Some(BlockingLevel::Ultimate));
-        assert_eq!(BlockingLevel::from_str("popup"), Some(BlockingLevel::Ultimate));
+        assert_eq!(
+            BlockingLevel::from_str("developer"),
+            Some(BlockingLevel::Developer)
+        );
+        assert_eq!(
+            BlockingLevel::from_str("dev"),
+            Some(BlockingLevel::Developer)
+        );
+        assert_eq!(
+            BlockingLevel::from_str("standard"),
+            Some(BlockingLevel::Standard)
+        );
+        assert_eq!(
+            BlockingLevel::from_str("standart"),
+            Some(BlockingLevel::Standard)
+        );
+        assert_eq!(
+            BlockingLevel::from_str("aggressive"),
+            Some(BlockingLevel::Aggressive)
+        );
+        assert_eq!(
+            BlockingLevel::from_str("gelismis"),
+            Some(BlockingLevel::Aggressive)
+        );
+        assert_eq!(
+            BlockingLevel::from_str("ultimate"),
+            Some(BlockingLevel::Ultimate)
+        );
+        assert_eq!(
+            BlockingLevel::from_str("maksimum"),
+            Some(BlockingLevel::Ultimate)
+        );
+        assert_eq!(
+            BlockingLevel::from_str("anti-popup"),
+            Some(BlockingLevel::Ultimate)
+        );
+        assert_eq!(
+            BlockingLevel::from_str("popup"),
+            Some(BlockingLevel::Ultimate)
+        );
         assert_eq!(BlockingLevel::from_str("invalid_xyz"), None);
 
         let cfg = OmaBlockConfig::default();
         assert_eq!(cfg.blocking_level, BlockingLevel::Aggressive);
         assert!(cfg.categories.popups);
+        assert!(cfg.categories.turkish);
+        assert!(cfg.categories.phishing);
+        assert!(!cfg.live_dns_enabled);
 
         let json = serde_json::to_string(&cfg).unwrap();
         assert!(json.contains("\"blocking_level\":\"aggressive\""));
         let loaded: OmaBlockConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(loaded.blocking_level, BlockingLevel::Aggressive);
+        assert!(loaded.categories.turkish);
+        assert!(loaded.categories.phishing);
+    }
+
+    #[test]
+    fn test_browser_sync_parser() {
+        let v2 = r#"{"schema":"omablock-sync-v2","version":"2.0.0","whitelist":["Example.ORG.","bad;id","dup.example"],"strip_tracking_params":true,"block_annoyances":true}"#;
+        let (ok, rej) = parse_browser_sync_input(v2);
+        assert_eq!(ok, vec!["example.org", "dup.example"]);
+        assert_eq!(rej, 1);
+
+        let arr = r#"["alpha.test.org","alpha.org","invalid..name"]"#;
+        let (ok_arr, rej_arr) = parse_browser_sync_input(arr);
+        assert_eq!(ok_arr, vec!["alpha.test.org", "alpha.org"]);
+        assert_eq!(rej_arr, 1);
+
+        let lines = "# comment\nfoo.example\nbar.example\nnot a domain\n";
+        let (ok_lines, rej_lines) = parse_browser_sync_input(lines);
+        assert_eq!(ok_lines, vec!["foo.example", "bar.example"]);
+        assert_eq!(rej_lines, 1);
     }
 
     #[test]

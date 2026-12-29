@@ -1,11 +1,63 @@
 //! Rule list parsing shared by the engine binary and the integration tests.
 
 use crate::validation::validate_domain;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::BufRead;
 
 pub const HOSTS_BEGIN_MARKER: &str = "# --- BEGIN OMABLOCK MANAGED RULES ---";
 pub const HOSTS_END_MARKER: &str = "# --- END OMABLOCK MANAGED RULES ---";
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum BlockingLevel {
+    Developer,
+    Standard,
+    #[default]
+    Aggressive,
+    Ultimate,
+}
+
+impl std::str::FromStr for BlockingLevel {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_lowercase().trim() {
+            "developer" | "dev" | "gelistirici" => Ok(Self::Developer),
+            "standard" | "std" | "standart" => Ok(Self::Standard),
+            "aggressive" | "gelismis" | "advanced" => Ok(Self::Aggressive),
+            "ultimate" | "maksimum" | "max" | "popup" | "anti-popup" | "no-popup" => {
+                Ok(Self::Ultimate)
+            }
+            _ => Err(()),
+        }
+    }
+}
+
+impl BlockingLevel {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Developer => "developer",
+            Self::Standard => "standard",
+            Self::Aggressive => "aggressive",
+            Self::Ultimate => "ultimate",
+        }
+    }
+
+    #[allow(clippy::should_implement_trait)]
+    pub fn from_str(s: &str) -> Option<Self> {
+        <Self as std::str::FromStr>::from_str(s).ok()
+    }
+
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            Self::Developer => "Developer",
+            Self::Standard => "Standard",
+            Self::Aggressive => "Aggressive",
+            Self::Ultimate => "Ultimate (Anti-Popup)",
+        }
+    }
+}
 
 /// Endpoints that sign-in, account switching and Google's web consoles (Play Console,
 /// Firebase, Cloud) need to save changes. Aggressive upstream lists include some of them

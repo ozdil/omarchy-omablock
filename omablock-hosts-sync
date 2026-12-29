@@ -14,11 +14,13 @@ Adheres strictly to the Omarchy Security Guide:
 import fcntl
 import json
 import os
+import pwd
 import re
 import sys
 import shutil
 import stat
 import subprocess
+import time
 
 HOSTS_PATH = "/etc/hosts"
 BACKUP_PATH = "/etc/hosts.omablock.bak"
@@ -88,6 +90,14 @@ POLICY_FILENAME = "omablock_policies.json"
 POLICY_MARKER = '"_omablock_managed": true'
 POLICY_CONTENT = '{"_omablock_managed": true, "DnsOverHttpsMode": "off", "QuicAllowed": false}\n'
 
+FIREFOX_POLICY_PATHS = [
+    "/etc/firefox/policies/policies.json",
+    "/etc/librewolf/policies/policies.json",
+]
+FIREFOX_POLICY_CONTENT = (
+    '{"_omablock_managed": true, "policies": {"DNSOverHTTPS": {"Enabled": false, "Locked": false}}}\n'
+)
+
 DOH_DOMAINS = {
     "use-application-dns.net",
     "dns.google",
@@ -124,57 +134,77 @@ def _read_policy_marker(target: str) -> str:
         os.close(fd)
 
 
+def _write_managed_policy_file(pdir: str, filename: str, content: str):
+    target = os.path.join(pdir, filename)
+    if os.path.lexists(target):
+        if os.path.islink(target):
+            return
+        try:
+            existing_content = _read_policy_marker(target)
+            if POLICY_MARKER not in existing_content:
+                # Preserve existing user policy; do not overwrite
+                return
+        except Exception:
+            return
+
+    os.makedirs(pdir, mode=0o755, exist_ok=True)
+    tmp = target + ".tmp"
+    if os.path.lexists(tmp):
+        os.unlink(tmp)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(tmp, flags, 0o644)
+    try:
+        with open(fd, "w", encoding="utf-8", closefd=False) as f:
+            f.write(content)
+            f.flush()
+            os.fsync(fd)
+        os.fchmod(fd, 0o644)
+    finally:
+        os.close(fd)
+    os.replace(tmp, target)
+
+
+def _remove_managed_policy_file(target: str):
+    if os.path.lexists(target) and not os.path.islink(target):
+        try:
+            content = _read_policy_marker(target)
+            if POLICY_MARKER not in content:
+                # Not an OmaBlock managed policy, preserve it
+                return
+            os.unlink(target)
+        except Exception:
+            pass
+
+
 def apply_browser_doh_policy():
-    """Enforces DnsOverHttpsMode: 'off' in browser enterprise policies so browsers cannot bypass /etc/hosts via DoH.
+    """Enforces DoH-off in Chromium-family and Firefox/LibreWolf enterprise policies so browsers cannot bypass /etc/hosts via DoH.
     Never overwrites pre-existing policies not created and owned by OmaBlock."""
     for pdir in POLICY_DIRS:
         parent = os.path.dirname(pdir)
         if (os.path.exists(parent) and not os.path.islink(parent)) or (os.path.exists(pdir) and not os.path.islink(pdir)):
             try:
-                target = os.path.join(pdir, POLICY_FILENAME)
-                if os.path.lexists(target):
-                    if os.path.islink(target):
-                        continue
-                    try:
-                        existing_content = _read_policy_marker(target)
-                        if POLICY_MARKER not in existing_content:
-                            # Preserve existing user policy; do not overwrite
-                            continue
-                    except Exception:
-                        continue
-
-                os.makedirs(pdir, mode=0o755, exist_ok=True)
-                tmp = target + ".tmp"
-                if os.path.lexists(tmp):
-                    os.unlink(tmp)
-                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-                fd = os.open(tmp, flags, 0o644)
-                try:
-                    with open(fd, "w", encoding="utf-8", closefd=False) as f:
-                        f.write(POLICY_CONTENT)
-                        f.flush()
-                        os.fsync(fd)
-                    os.fchmod(fd, 0o644)
-                finally:
-                    os.close(fd)
-                os.replace(tmp, target)
+                _write_managed_policy_file(pdir, POLICY_FILENAME, POLICY_CONTENT)
             except Exception as e:
                 print(f"Warning: Could not write browser DoH policy in {pdir}: {e}", file=sys.stderr)
 
+    for target_path in FIREFOX_POLICY_PATHS:
+        pdir = os.path.dirname(target_path)
+        browser_dir = os.path.dirname(pdir)
+        if os.path.exists(browser_dir) and not os.path.islink(browser_dir):
+            if os.path.islink(pdir):
+                continue
+            try:
+                _write_managed_policy_file(pdir, os.path.basename(target_path), FIREFOX_POLICY_CONTENT)
+            except Exception as e:
+                print(f"Warning: Could not write browser DoH policy at {target_path}: {e}", file=sys.stderr)
+
 
 def clear_browser_doh_policy():
-    """Removes OmaBlock DoH policy strictly if created and owned by OmaBlock."""
+    """Removes OmaBlock DoH policies strictly if created and owned by OmaBlock."""
     for pdir in POLICY_DIRS:
-        target = os.path.join(pdir, POLICY_FILENAME)
-        if os.path.lexists(target) and not os.path.islink(target):
-            try:
-                content = _read_policy_marker(target)
-                if POLICY_MARKER not in content:
-                    # Not an OmaBlock managed policy, preserve it
-                    continue
-                os.unlink(target)
-            except Exception:
-                pass
+        _remove_managed_policy_file(os.path.join(pdir, POLICY_FILENAME))
+    for target_path in FIREFOX_POLICY_PATHS:
+        _remove_managed_policy_file(target_path)
 
 
 def flush_dns_cache():
@@ -582,39 +612,98 @@ def clear_blackout():
     subprocess.run([nft_bin, "delete", "table", "inet", BLACKOUT_TABLE], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
 
 
+DNS_REDIRECT_TABLE = "omablock_dns_redirect"
+DNS_HEARTBEAT_FILENAME = "dns_heartbeat.json"
+BAD_IPV4_ELEMENTS = (
+    "1.1.1.1",
+    "1.0.0.1",
+    "8.8.8.8",
+    "8.8.4.4",
+    "9.9.9.9",
+    "149.112.112.112",
+    "94.140.14.14",
+    "94.140.15.15",
+    "45.90.28.0/24",
+    "45.90.30.0/24",
+    "185.228.168.168",
+    "185.228.169.168",
+)
+BAD_IPV6_ELEMENTS = (
+    "2606:4700:4700::1111",
+    "2606:4700:4700::1001",
+    "2001:4860:4860::8888",
+    "2001:4860:4860::8844",
+    "2620:fe::fe",
+    "2620:fe::9",
+    "2a10:50c0::ad1:ff",
+    "2a10:50c0::ad2:ff",
+    "2a07:a8c0::/29",
+    "2a0d:2a00:1::2",
+)
+PORT_RE = re.compile(r"^[0-9]+\Z")
+DNS_HEARTBEAT_MAX_AGE = 60
+DNS_HEARTBEAT_MAX_BYTES = 4096
+
+
+def get_systemd_resolve_uid():
+    """Returns numeric UID for systemd-resolve if present on this system."""
+    try:
+        uid = pwd.getpwnam("systemd-resolve").pw_uid
+        if isinstance(uid, int) and uid >= 0:
+            return uid
+    except KeyError:
+        return None
+    return None
+
+
+def build_nftables_script(resolve_uid=None) -> str:
+    """Builds the DoT-safe inet omablock nftables script."""
+    exempt = ""
+    if isinstance(resolve_uid, int) and resolve_uid >= 0:
+        exempt = (
+            f"        # Preserve systemd-resolved DoT/DNS so Omarchy omarchy-dns keeps working\n"
+            f"        meta skuid {resolve_uid} tcp dport {{ 53, 853 }} accept\n"
+            f"        meta skuid {resolve_uid} udp dport {{ 53, 853 }} accept\n"
+        )
+    v4 = ", ".join(BAD_IPV4_ELEMENTS)
+    v6 = ", ".join(BAD_IPV6_ELEMENTS)
+    return (
+        "table inet omablock\n"
+        "delete table inet omablock\n"
+        "table inet omablock {\n"
+        "    set bad_ipv4 {\n"
+        "        type ipv4_addr;\n"
+        "        flags interval;\n"
+        f"        elements = {{ {v4} }}\n"
+        "    }\n"
+        "    set bad_ipv6 {\n"
+        "        type ipv6_addr;\n"
+        "        flags interval;\n"
+        f"        elements = {{ {v6} }}\n"
+        "    }\n"
+        "    chain output {\n"
+        "        type filter hook output priority filter; policy accept;\n"
+        f"{exempt}"
+        "        # Restrict drops to encrypted DNS ports (443 DoH, 853 DoT, 53 plaintext) with fast TCP RST\n"
+        "        ip daddr @bad_ipv4 tcp dport { 443, 853 } counter reject with tcp reset\n"
+        "        ip daddr @bad_ipv4 udp dport { 53, 853 } counter reject with icmp type admin-prohibited\n"
+        "        ip6 daddr @bad_ipv6 tcp dport { 443, 853 } counter reject with tcp reset\n"
+        "        ip6 daddr @bad_ipv6 udp dport { 53, 853 } counter reject with icmpx type admin-prohibited\n"
+        "    }\n"
+        "}\n"
+    )
+
+
 def apply_nftables_rules():
     """Applies kernel-level Netfilter rules for OmaBlock if nftables is available."""
     nft_bin = shutil.which("nft", path=TRUSTED_PATH)
     if not nft_bin:
         return
 
-    # Generate DoH/DoT drop table
     # Declaring then deleting the table first makes `nft -f` replace it atomically;
     # without this every apply appends a second copy of the chain rules.
-    nft_script = """
-table inet omablock
-delete table inet omablock
-table inet omablock {
-    set bad_ipv4 {
-        type ipv4_addr;
-        flags interval;
-        elements = { 1.1.1.1, 1.0.0.1, 8.8.8.8, 8.8.4.4, 9.9.9.9, 149.112.112.112 }
-    }
-    set bad_ipv6 {
-        type ipv6_addr;
-        flags interval;
-        elements = { 2606:4700:4700::1111, 2606:4700:4700::1001, 2001:4860:4860::8888, 2001:4860:4860::8844, 2620:fe::fe }
-    }
-    chain output {
-        type filter hook output priority filter; policy accept;
-        # Restrict drops to encrypted DNS ports (443 DoH, 853 DoT, 53 plaintext) with fast TCP RST
-        ip daddr @bad_ipv4 tcp dport { 443, 853 } counter reject with tcp reset
-        ip daddr @bad_ipv4 udp dport { 53, 853 } counter reject with icmp type admin-prohibited
-        ip6 daddr @bad_ipv6 tcp dport { 443, 853 } counter reject with tcp reset
-        ip6 daddr @bad_ipv6 udp dport { 53, 853 } counter reject with icmpx type admin-prohibited
-    }
-}
-"""
+    nft_script = build_nftables_script(get_systemd_resolve_uid())
+    assert "delete table inet omablock" in nft_script
     run_nft_script(nft_bin, nft_script)
 
 
@@ -626,8 +715,157 @@ def clear_nftables_rules():
     subprocess.run([nft_bin, "delete", "table", "inet", "omablock"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
 
 
+def parse_redirect_port(port_arg: str) -> int:
+    """Strictly validates a local unprivileged DNS redirect port (1024..=65535)."""
+    if not isinstance(port_arg, str) or not PORT_RE.match(port_arg):
+        raise ValueError(f"Invalid port: {port_arg!r}")
+    port = int(port_arg, 10)
+    if port < 1024 or port > 65535:
+        raise ValueError(f"Port out of range (1024-65535): {port}")
+    return port
+
+
+def _resolve_caller_uid() -> int:
+    for env_key in ("SUDO_UID", "PKEXEC_UID"):
+        raw = os.environ.get(env_key, "").strip()
+        if raw and PORT_RE.match(raw):
+            return int(raw, 10)
+    return os.getuid()
+
+
+def _heartbeat_candidates(caller_uid: int) -> list:
+    paths = []
+    xdg_rt = os.environ.get("XDG_RUNTIME_DIR", "")
+    if xdg_rt and os.path.isabs(xdg_rt):
+        paths.append(os.path.join(xdg_rt, "omablock", DNS_HEARTBEAT_FILENAME))
+    paths.append(f"/run/user/{caller_uid}/omablock/{DNS_HEARTBEAT_FILENAME}")
+    try:
+        pw_dir = pwd.getpwuid(caller_uid).pw_dir
+        if pw_dir and os.path.isabs(pw_dir):
+            paths.append(os.path.join(pw_dir, ".local", "state", "omarchy", "omablock", "runtime", DNS_HEARTBEAT_FILENAME))
+    except KeyError:
+        pass
+    seen = set()
+    uniq = []
+    for p in paths:
+        if p not in seen:
+            seen.add(p)
+            uniq.append(p)
+    return uniq
+
+
+def verify_dns_heartbeat(port: int, candidate_paths=None, expected_uid=None, now=None) -> bool:
+    """Verifies an active, owned, non-symlink live DNS daemon heartbeat matching `port`."""
+    caller_uid = _resolve_caller_uid() if expected_uid is None else expected_uid
+    current_ts = int(time.time()) if now is None else int(now)
+    candidates = _heartbeat_candidates(caller_uid) if candidate_paths is None else candidate_paths
+
+    for hb_path in candidates:
+        parent = os.path.dirname(hb_path)
+        try:
+            pst = os.lstat(parent)
+            if not stat.S_ISDIR(pst.st_mode) or stat.S_ISLNK(pst.st_mode):
+                continue
+            if pst.st_uid != caller_uid:
+                continue
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            fd = os.open(hb_path, flags)
+        except OSError:
+            continue
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            if st.st_uid != caller_uid or (stat.S_IMODE(st.st_mode) & 0o077) != 0:
+                continue
+            if st.st_size <= 0 or st.st_size > DNS_HEARTBEAT_MAX_BYTES:
+                continue
+            with open(fd, "r", encoding="utf-8", closefd=False) as f:
+                data = json.load(f)
+        except Exception:
+            continue
+        finally:
+            os.close(fd)
+
+        if not isinstance(data, dict):
+            continue
+        if data.get("port") != port:
+            continue
+        updated_at = data.get("updated_at")
+        if not isinstance(updated_at, int):
+            continue
+        age = current_ts - updated_at
+        if age < -5 or age > DNS_HEARTBEAT_MAX_AGE:
+            continue
+        return True
+    return False
+
+
+def build_dns_redirect_script(port: int, resolve_uid=None) -> str:
+    """Builds inet omablock_dns_redirect nat output rules forwarding non-root/non-resolve DNS to loopback."""
+    if not isinstance(port, int) or port < 1024 or port > 65535:
+        raise ValueError(f"Invalid redirect port: {port}")
+    resolve_return = ""
+    if isinstance(resolve_uid, int) and resolve_uid >= 0:
+        resolve_return = f"        meta skuid {resolve_uid} return\n"
+    return (
+        f"table inet {DNS_REDIRECT_TABLE}\n"
+        f"delete table inet {DNS_REDIRECT_TABLE}\n"
+        f"table inet {DNS_REDIRECT_TABLE} {{\n"
+        "    chain output {\n"
+        "        type nat hook output priority -100; policy accept;\n"
+        '        oifname "lo" return\n'
+        "        meta skuid 0 return\n"
+        f"{resolve_return}"
+        "        ip daddr 127.0.0.0/8 return\n"
+        "        ip6 daddr ::1 return\n"
+        f"        meta nfproto ipv4 udp dport 53 dnat ip to 127.0.0.1:{port}\n"
+        f"        meta nfproto ipv4 tcp dport 53 dnat ip to 127.0.0.1:{port}\n"
+        f"        meta nfproto ipv6 udp dport 53 dnat ip6 to [::1]:{port}\n"
+        f"        meta nfproto ipv6 tcp dport 53 dnat ip6 to [::1]:{port}\n"
+        "    }\n"
+        "}\n"
+    )
+
+
+def enable_dns_redirect(port_arg: str) -> bool:
+    """Validates port + active daemon heartbeat, then installs omablock_dns_redirect."""
+    try:
+        port = parse_redirect_port(port_arg)
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return False
+
+    if not verify_dns_heartbeat(port):
+        print(f"Error: No active owned DNS daemon heartbeat found for port {port}.", file=sys.stderr)
+        return False
+
+    nft_bin = shutil.which("nft", path=TRUSTED_PATH)
+    if not nft_bin:
+        print("Error: nft is not installed.", file=sys.stderr)
+        return False
+
+    script = build_dns_redirect_script(port, get_systemd_resolve_uid())
+    return run_nft_script(nft_bin, script)
+
+
+def clear_dns_redirect():
+    """Removes the optional OmaBlock DNS redirect table if present."""
+    nft_bin = shutil.which("nft", path=TRUSTED_PATH)
+    if not nft_bin:
+        return
+    subprocess.run(
+        [nft_bin, "delete", "table", "inet", DNS_REDIRECT_TABLE],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=10,
+    )
+
+
 def clear_rules():
-    """Removes OmaBlock rules from /etc/hosts and kernel Netfilter table."""
+    """Removes OmaBlock rules from /etc/hosts, DNS redirect, and kernel Netfilter table."""
+    clear_dns_redirect()
     clear_nftables_rules()
     # Browser DoH policies are independent of the hosts block; always remove them.
     clear_browser_doh_policy()
@@ -705,6 +943,7 @@ def restore_backup():
     except Exception as e:
         print(f"Fatal error: could not restore {HOSTS_PATH}: {e}", file=sys.stderr)
         sys.exit(1)
+    clear_dns_redirect()
     clear_nftables_rules()
     clear_browser_doh_policy()
     flush_dns_cache()
@@ -713,11 +952,22 @@ def restore_backup():
 
 def main():
     if len(sys.argv) < 2:
-        print("Usage: omablock-hosts-sync [--apply <rules_file> [--with-kernel] | --clear | --status | --blackout-on | --blackout-off | --restore-backup]")
+        print(
+            "Usage: omablock-hosts-sync [--apply <rules_file> [--with-kernel] | --clear | --status | "
+            "--blackout-on | --blackout-off | --enable-dns-redirect <port> | --disable-dns-redirect | --restore-backup]"
+        )
         sys.exit(1)
 
     cmd = sys.argv[1]
-    if cmd in ("--apply", "--clear", "--blackout-on", "--blackout-off", "--restore-backup") and os.geteuid() == 0:
+    if cmd in (
+        "--apply",
+        "--clear",
+        "--blackout-on",
+        "--blackout-off",
+        "--enable-dns-redirect",
+        "--disable-dns-redirect",
+        "--restore-backup",
+    ) and os.geteuid() == 0:
         _lock_fd = acquire_helper_lock()  # held until the process exits
     if cmd == "--status":
         get_status()
@@ -744,6 +994,24 @@ def main():
         clear_blackout()
         write_kernel_state()
         print("Network blackout cleared.")
+    elif cmd == "--enable-dns-redirect":
+        if len(sys.argv) != 3:
+            print("Error: Usage: omablock-hosts-sync --enable-dns-redirect <port>", file=sys.stderr)
+            sys.exit(1)
+        require_root(cmd)
+        ok = enable_dns_redirect(sys.argv[2])
+        write_kernel_state()
+        if not ok:
+            sys.exit(1)
+        print(f"DNS redirect enabled to loopback port {sys.argv[2]}.")
+    elif cmd == "--disable-dns-redirect":
+        if len(sys.argv) != 2:
+            print("Error: Unexpected arguments.", file=sys.stderr)
+            sys.exit(1)
+        require_root(cmd)
+        clear_dns_redirect()
+        write_kernel_state()
+        print("DNS redirect disabled.")
     elif cmd == "--apply":
         if len(sys.argv) < 3:
             print("Error: Missing rules file path.", file=sys.stderr)

@@ -131,7 +131,8 @@ pub fn run_cmd_bounded(
         }
 
         let now = Instant::now();
-        let remaining_ms = (deadline.saturating_duration_since(now).as_millis().min(50) as i32).max(1);
+        let remaining_ms =
+            (deadline.saturating_duration_since(now).as_millis().min(50) as i32).max(1);
         let mut pfd = libc::pollfd {
             fd: raw_fd,
             events: libc::POLLIN | libc::POLLHUP | libc::POLLERR,

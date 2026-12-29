@@ -1,33 +1,29 @@
-// OmaBlock DOM Sentinel Content Script
-// Ensures zero-FOUC elimination of verified ads with dynamic whitelist bypass and zero UI breakage
+// OmaBlock Shield Bridge v2.0 DOM Sentinel Content Script (Chrome & Firefox MV3)
+// Zero-FOUC ad container suppression honoring whitelist, 15m pause, and protected sites.
 
-(async function() {
+(async function () {
   'use strict';
 
+  const ext = globalThis.browser ?? globalThis.chrome;
   const hostname = window.location.hostname.toLowerCase();
   const isSite = (site) => hostname === site || hostname.endsWith('.' + site);
 
-  // 1. Built-in essential service protections: Never touch critical productivity & video platforms
+  // Never touch critical productivity & video platforms
   const PROTECTED_DOMAINS = [
     'youtube.com',
-    'www.youtube.com',
-    'm.youtube.com',
     'youtu.be',
     'google.com',
-    'www.google.com',
     'github.com',
     'wikipedia.org'
   ];
 
   for (const domain of PROTECTED_DOMAINS) {
-    if (hostname === domain || hostname.endsWith('.' + domain)) {
-      return; // Absolute zero-touch on protected platforms
+    if (isSite(domain)) {
+      return;
     }
   }
 
-  // 2. Inject Safe Dynamic CSS Rules first, before the async storage read, so ads
-  //    never flash in; it is removed again below if the site is whitelisted.
-  //    (Scoped strictly to confirmed advertising elements)
+  // Inject zero-FOUC CSS before async storage read; removed below if whitelisted/paused.
   const SAFE_CSS = `
     div[id*="google_ads"],
     div[id^="div-gpt-ad"],
@@ -63,70 +59,89 @@
   styleEl.textContent = SAFE_CSS;
   (document.head || document.documentElement).appendChild(styleEl);
 
-  // 3. Dynamic Whitelist Check (popup toggle; same matcher as the popup via whitelist.js)
   try {
-    const store = await chrome.storage.local.get(['omablock_whitelist']);
-    const whitelist = (store && store.omablock_whitelist) ? store.omablock_whitelist : [];
-    if (whitelist.some(wl => omablockMatchesHost(hostname, wl))) {
+    const store = await ext.storage.local.get(['omablock_whitelist', 'omablock_pause_until']);
+    const whitelist = store && Array.isArray(store.omablock_whitelist) ? store.omablock_whitelist : [];
+    const paused = store && omablockIsPaused(store.omablock_pause_until);
+    if (paused || whitelist.some(wl => omablockMatchesHost(hostname, wl))) {
       styleEl.remove();
-      return; // Current domain is whitelisted
+      return;
     }
-  } catch (e) {
-    // Fail-safe: keep filtering
+  } catch {
+    // Fail-safe: keep cosmetic suppression active
   }
 
-  // 4. Site-Specific First-Party Element Purge (e.g. DonanımHaber)
-  function purgeFirstPartyAds() {
-    if (isSite('donanimhaber.com')) {
-      const targets = document.querySelectorAll(
-        'a[href*="ad.donanimhaber.com"], a[href*="adserve.donanimhaber.com"], img[src*="adserve.donanimhaber.com"], div#rotator0, div#rotator1, div#rotator2, div#rotator3, div.reklam-alani, div[id^="dha-counter"]'
-      );
-      for (let i = 0; i < targets.length; i++) {
-        const el = targets[i];
-        if (el && el.parentNode) {
-          el.style.setProperty('display', 'none', 'important');
-          el.style.setProperty('visibility', 'hidden', 'important');
-          el.style.setProperty('height', '0', 'important');
-          el.style.setProperty('pointer-events', 'none', 'important');
-        }
-      }
-    } else if (isSite('haberler.com')) {
-      const targets = document.querySelectorAll('#sticky-ad-container, .ana_masthead_1056x250');
-      for (let i = 0; i < targets.length; i++) {
-        const el = targets[i];
-        if (el && el.parentNode) {
-          el.style.setProperty('display', 'none', 'important');
-          el.style.setProperty('visibility', 'hidden', 'important');
-          el.style.setProperty('height', '0', 'important');
-        }
-      }
+  const SITE_SELECTORS = {
+    'donanimhaber.com':
+      'a[href*="ad.donanimhaber.com"], a[href*="adserve.donanimhaber.com"], img[src*="adserve.donanimhaber.com"], div#rotator0, div#rotator1, div#rotator2, div#rotator3, div.reklam-alani, div[id^="dha-counter"]',
+    'haberler.com':
+      '#sticky-ad-container, .ana_masthead_1056x250, .reklamAlani, [id^="ad_slot_"]',
+    'sondakika.com':
+      '.reklam-alani, .masthead-ad, #sticky-ad-container, div[id^="div-gpt-ad"]',
+    'mynet.com':
+      '.my-ad-box, .mynet-ad, .advertorial-box, div[class*="ad-container"]',
+    'hurriyet.com.tr':
+      '.medyanet-ad, .adv-masthead, .dfp-ad-container, div[data-ad-position]',
+    'milliyet.com.tr':
+      '.medyanet-ad, .adv-masthead, .ad-wrapper, div[data-ad-position]',
+    'sozcu.com.tr':
+      '.ad-slot, .reklam-kutusu, .masthead-reklam, div[id^="sozcu-ad"]',
+    'shiftdelete.net':
+      '.sdn-ad, .ad-holder, .reklam-alani, .sticky-footer-ad',
+    'webtekno.com':
+      '.wt-ad-container, .reklam-alani, .sponsored-card, .sticky-ad',
+    'technopat.net':
+      '.tp-ad-slot, .reklam-alani, .p-body-header .adsbygoogle, .ad-block-slot'
+  };
+
+  let matchedSelector = '';
+  for (const [site, selector] of Object.entries(SITE_SELECTORS)) {
+    if (isSite(site)) {
+      matchedSelector = selector;
+      break;
     }
   }
 
-  // Initial purge
-  purgeFirstPartyAds();
-
-  // First-party purging only applies to a couple of sites; skip the observer elsewhere.
-  if (!isSite('donanimhaber.com') && !isSite('haberler.com')) {
+  if (!matchedSelector) {
     return;
   }
 
-  // Low-overhead mutation observer for single-page dynamic insertions,
-  // coalesced to at most one purge per animation frame.
+  function purgeFirstPartyAds() {
+    const targets = document.querySelectorAll(matchedSelector);
+    for (let i = 0; i < targets.length; i += 1) {
+      const el = targets[i];
+      if (el && el.parentNode) {
+        el.style.setProperty('display', 'none', 'important');
+        el.style.setProperty('visibility', 'hidden', 'important');
+        el.style.setProperty('height', '0', 'important');
+        el.style.setProperty('pointer-events', 'none', 'important');
+      }
+    }
+  }
+
+  purgeFirstPartyAds();
+
   let purgeScheduled = false;
   const schedulePurge = () => {
-    if (purgeScheduled) return;
+    if (purgeScheduled) {
+      return;
+    }
     purgeScheduled = true;
     requestAnimationFrame(() => {
       purgeScheduled = false;
       purgeFirstPartyAds();
     });
   };
+
   const startObserver = () => {
     if (document.body) {
-      new MutationObserver(schedulePurge).observe(document.body, { childList: true, subtree: true });
+      new MutationObserver(schedulePurge).observe(document.body, {
+        childList: true,
+        subtree: true
+      });
     }
   };
+
   if (document.body) {
     startObserver();
   } else {

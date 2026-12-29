@@ -1,13 +1,15 @@
 {
   "manifest_version": 3,
   "name": "__MSG_extName__",
-  "version": "1.0.6",
+  "version": "2.0.0",
   "default_locale": "en",
   "description": "__MSG_extDescription__",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArlkT5Q/r4C5tYbTkjOcgmVNhITvT1aDar1Thf3o2uTMCcvPExyox065t72FDNHQFfGaa6Y4ralE0gQcadzYR1WRlA6G+dZJluWSgNA3AOheCUyc/i/nhp1DvgJuuUBb+9e1K3VV0ZEL5VuxeblgeuSokhzBCpxxGfRzhvr8hq5adrKOjbfRwD/UZZwMHq7bn5rrrtCd/2pQSvyfsXrI9XjQSK8TFhvpyJGrS/EDhWPYjemE3AF4YhDL5SACfoKdQunZK36PGdwOlZpq1ezMz809oF8E0DK2v8xkRgxa1uedbYLlYa4qq+xglWWsoMxHkYC1oAx9CnM2RGdlxwZAx3QIDAQAB",
   "permissions": [
     "declarativeNetRequest",
-    "storage"
+    "storage",
+    "alarms",
+    "tabs"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -15,9 +17,19 @@
   "declarative_net_request": {
     "rule_resources": [
       {
-        "id": "ruleset_1",
+        "id": "ruleset_ads_trackers",
         "enabled": true,
-        "path": "rules.json"
+        "path": "rules/ads_trackers.json"
+      },
+      {
+        "id": "ruleset_privacy_params",
+        "enabled": true,
+        "path": "rules/privacy_params.json"
+      },
+      {
+        "id": "ruleset_annoyances",
+        "enabled": true,
+        "path": "rules/annoyances.json"
       }
     ]
   },

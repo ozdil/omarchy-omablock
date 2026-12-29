@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "ozdil.omablock",
   "name": "OmaBlock",
-  "version": "1.6.0",
+  "version": "2.0.0",
   "author": "Ozan Özdil (ozdil)",
   "license": "MIT",
-  "description": "Zero-latency system-wide adblocker, DNS/hosts privacy shield, and OmaBlock Shield Bridge for Chromium on Omarchy Linux.",
+  "description": "Zero-latency system-wide adblocker, live DNS sinkhole with CNAME uncloaking, and OmaBlock Shield Bridge for Chrome & Firefox on Omarchy Linux.",
   "kinds": [
     "bar-widget"
   ],
@@ -15,7 +15,7 @@
   },
   "barWidget": {
     "displayName": "OmaBlock",
-    "description": "System-wide zero-latency ad and tracker shield with Chromium Bridge.",
+    "description": "System-wide zero-latency ad and tracker shield with Live DNS Radar and Chrome & Firefox Bridge.",
     "category": "Privacy",
     "defaultSection": "right",
     "aliases": [

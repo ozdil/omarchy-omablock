@@ -1,0 +1,92 @@
+{
+  "extName": {
+    "message": "OmaBlock Shield Bridge"
+  },
+  "extDescription": {
+    "message": "Omarchy Linux üzerindeki OmaBlock kalkanı için reklam, izleyici, takip parametresi ve rahatsız edici öğe engelleme köprüsü."
+  },
+  "activePage": {
+    "message": "Aktif Sayfa:"
+  },
+  "unknown": {
+    "message": "Bilinmiyor"
+  },
+  "shieldStatus": {
+    "message": "Kalkan Durumu:"
+  },
+  "protected": {
+    "message": "Korumada"
+  },
+  "whitelisted": {
+    "message": "İzinli (Whitelist)"
+  },
+  "pausedStatus": {
+    "message": "Duraklatıldı"
+  },
+  "siteShield": {
+    "message": "Bu sitede kalkan"
+  },
+  "siteShieldSub": {
+    "message": "Reklam ve izleyicileri filtrele"
+  },
+  "pause15m": {
+    "message": "15 dakika duraklat"
+  },
+  "pauseSub": {
+    "message": "Tüm filtrelemeyi geçici olarak durdur"
+  },
+  "stripParams": {
+    "message": "Takip Parametrelerini Temizle"
+  },
+  "stripParamsSub": {
+    "message": "utm_*, fbclid, gclid vb. kaldır"
+  },
+  "annoyances": {
+    "message": "İşaret ve Rahatsızlık Kalkanı"
+  },
+  "annoyancesSub": {
+    "message": "Ping işaretlerini ve 3. taraf popup engelle"
+  },
+  "rulesLoading": {
+    "message": "Kurallar yükleniyor..."
+  },
+  "rulesLoaded": {
+    "message": "aktif DNR kuralı"
+  },
+  "allowedSuffix": {
+    "message": "izinli"
+  },
+  "syncTitle": {
+    "message": "Masaüstü Senkronu (omablock-sync-v2)"
+  },
+  "exportSync": {
+    "message": "Dışa Aktar ve Kopyala"
+  },
+  "importSync": {
+    "message": "İçe Aktar"
+  },
+  "exportCopied": {
+    "message": "Senkron JSON panoya kopyalandı."
+  },
+  "exportReady": {
+    "message": "Dışa aktarma JSON yukarıda oluşturuldu."
+  },
+  "importedSuffix": {
+    "message": "alan adı içe aktarıldı"
+  },
+  "unsupportedPage": {
+    "message": "Desteklenmeyen Sayfa"
+  },
+  "disabled": {
+    "message": "Devre Dışı"
+  },
+  "invalidUrl": {
+    "message": "Geçersiz URL"
+  },
+  "error": {
+    "message": "Hata"
+  },
+  "footer": {
+    "message": "Omarchy Zero-Latency Defense"
+  }
+}

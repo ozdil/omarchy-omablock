@@ -62,18 +62,50 @@ impl DgaClassifier {
     pub fn new() -> Self {
         Self {
             known_targets: &[
-                "google", "gmail", "youtube", "github", "microsoft", "apple", "amazon",
-                "paypal", "netflix", "cloudflare", "facebook", "instagram", "twitter",
-                "binance", "coinbase", "telegram", "discord", "dropbox", "yahoo",
+                "google",
+                "gmail",
+                "youtube",
+                "github",
+                "microsoft",
+                "apple",
+                "amazon",
+                "paypal",
+                "netflix",
+                "cloudflare",
+                "facebook",
+                "instagram",
+                "twitter",
+                "binance",
+                "coinbase",
+                "telegram",
+                "discord",
+                "dropbox",
+                "yahoo",
             ],
             tracker_keywords: &[
-                "telemetry", "analytics", "adserver", "ads", "track", "tracking",
-                "metrics", "pixel", "beacon", "counter", "stat", "stats", "logger",
-                "affiliate", "click", "pop", "traffic", "collector", "syndication",
+                "telemetry",
+                "analytics",
+                "adserver",
+                "ads",
+                "track",
+                "tracking",
+                "metrics",
+                "pixel",
+                "beacon",
+                "counter",
+                "stat",
+                "stats",
+                "logger",
+                "affiliate",
+                "click",
+                "pop",
+                "traffic",
+                "collector",
+                "syndication",
             ],
             suspicious_tlds: &[
-                "top", "xyz", "buzz", "click", "fit", "rest", "cam", "bid", "men",
-                "work", "date", "racing", "cf", "ga", "gq", "ml", "tk",
+                "top", "xyz", "buzz", "click", "fit", "rest", "cam", "bid", "men", "work", "date",
+                "racing", "cf", "ga", "gq", "ml", "tk",
             ],
         }
     }
@@ -174,7 +206,13 @@ impl DgaClassifier {
                     _ => return None,
                 };
                 i = i.checked_add(digit.checked_mul(w)?)?;
-                let t = if k <= bias { TMIN } else if k >= bias + TMAX { TMAX } else { k - bias };
+                let t = if k <= bias {
+                    TMIN
+                } else if k >= bias + TMAX {
+                    TMAX
+                } else {
+                    k - bias
+                };
                 if digit < t {
                     break;
                 }
@@ -201,10 +239,14 @@ impl DgaClassifier {
                     return Some(c.to_ascii_lowercase());
                 }
                 let mapped = match c {
-                    'а' | 'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' | 'α' => 'a',
+                    'а' | 'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' | 'α' => {
+                        'a'
+                    }
                     'с' | 'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
                     'ԁ' | 'ď' | 'đ' => 'd',
-                    'е' | 'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' | 'ε' => 'e',
+                    'е' | 'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' | 'ε' => {
+                        'e'
+                    }
                     'ġ' | 'Ġ' | 'ĝ' | 'ğ' | 'ģ' => 'g',
                     'һ' | 'ĥ' | 'ħ' => 'h',
                     'і' | 'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ı' | 'ι' => 'i',
@@ -261,24 +303,40 @@ impl DgaClassifier {
             {
                 return true;
             }
-            targets
-                .iter()
-                .any(|t| skeleton == *t || (skeleton.len() >= 4 && Self::levenshtein(&skeleton, t) == 1))
+            targets.iter().any(|t| {
+                skeleton == *t || (skeleton.len() >= 4 && Self::levenshtein(&skeleton, t) == 1)
+            })
         })
     }
 
     /// Registrable domains that legitimately embed a brand name (first-party CDNs/APIs).
     const OFFICIAL_BRAND_DOMAINS: &'static [&'static str] = &[
-        "githubusercontent.com", "githubassets.com", "googleapis.com", "googleusercontent.com",
-        "googlevideo.com", "googletagmanager.com", "youtube-nocookie.com", "microsoftonline.com",
-        "amazonaws.com", "amazontrust.com", "cloudflare-dns.com", "cloudflareinsights.com",
-        "dropboxusercontent.com", "facebookcorewwwi.onion", "applecdn.com", "icloud-content.com",
-        "paypalobjects.com", "discordapp.com", "discordapp.net", "telegram-cdn.org",
+        "githubusercontent.com",
+        "githubassets.com",
+        "googleapis.com",
+        "googleusercontent.com",
+        "googlevideo.com",
+        "googletagmanager.com",
+        "youtube-nocookie.com",
+        "microsoftonline.com",
+        "amazonaws.com",
+        "amazontrust.com",
+        "cloudflare-dns.com",
+        "cloudflareinsights.com",
+        "dropboxusercontent.com",
+        "facebookcorewwwi.onion",
+        "applecdn.com",
+        "icloud-content.com",
+        "paypalobjects.com",
+        "discordapp.com",
+        "discordapp.net",
+        "telegram-cdn.org",
     ];
 
     /// Second-level labels that combine with a ccTLD into a public suffix (co.uk, com.tr, ...)
-    const COMPOUND_SECOND_LEVEL: &'static [&'static str] =
-        &["co", "com", "org", "net", "gov", "edu", "ac", "gen", "bel", "web", "ne", "or", "go"];
+    const COMPOUND_SECOND_LEVEL: &'static [&'static str] = &[
+        "co", "com", "org", "net", "gov", "edu", "ac", "gen", "bel", "web", "ne", "or", "go",
+    ];
 
     /// Computes classic Levenshtein distance without heap allocations if small
     pub fn levenshtein(a: &str, b: &str) -> usize {
@@ -290,10 +348,8 @@ impl DgaClassifier {
             curr[0] = i + 1;
             for (j, cb) in b.chars().enumerate() {
                 let cost = if ca == cb { 0 } else { 1 };
-                curr[j + 1] = std::cmp::min(
-                    prev[j + 1] + 1,
-                    std::cmp::min(curr[j] + 1, prev[j] + cost),
-                );
+                curr[j + 1] =
+                    std::cmp::min(prev[j + 1] + 1, std::cmp::min(curr[j] + 1, prev[j] + cost));
             }
             prev.copy_from_slice(&curr);
         }
@@ -352,49 +408,71 @@ impl DgaClassifier {
         let entropy = Self::shannon_entropy(lexical_label);
         if entropy > 3.9 && main_label.len() >= 8 {
             risk_score += 0.45;
-            reasons.push(format!("Asiri yuksek entropi ({:.2} bits/char): rastgele DGA veya makine uretimi deseni", entropy));
+            reasons.push(format!(
+                "Asiri yuksek entropi ({:.2} bits/char): rastgele DGA veya makine uretimi deseni",
+                entropy
+            ));
         } else if entropy > 3.4 && main_label.len() >= 10 {
             risk_score += 0.25;
-            reasons.push(format!("Yuksek entropi seviyesi ({:.2} bits/char)", entropy));
+            reasons.push(format!(
+                "Yuksek entropi seviyesi ({:.2} bits/char)",
+                entropy
+            ));
         }
 
         // 2. Phonetics & Consonant Cluster Analysis
         let (consonant_ratio, max_consonant_run) = Self::analyze_phonetics(lexical_label);
         if max_consonant_run >= 5 {
             risk_score += 0.35;
-            reasons.push(format!("Ard arda {} unsuz harf yigilmasi (anlamsiz sozcuk / DGA belirtisi)", max_consonant_run));
+            reasons.push(format!(
+                "Ard arda {} unsuz harf yigilmasi (anlamsiz sozcuk / DGA belirtisi)",
+                max_consonant_run
+            ));
         }
         if consonant_ratio > 0.85 && main_label.len() >= 6 {
             risk_score += 0.25;
-            reasons.push(format!("Dogal dilden uzak unsuz harf orani (%{:.0})", consonant_ratio * 100.0));
+            reasons.push(format!(
+                "Dogal dilden uzak unsuz harf orani (%{:.0})",
+                consonant_ratio * 100.0
+            ));
         }
 
         // 3. Digit Ratio Analysis
         let digit_count = lexical_label.chars().filter(|c| c.is_ascii_digit()).count();
         if digit_count >= 4 && (digit_count as f64) / (main_label.len() as f64) > 0.35 {
             risk_score += 0.30;
-            reasons.push(format!("Alan adi ana etiketinde yogun sayisal karakter kullanimi ({}/{})", digit_count, main_label.len()));
+            reasons.push(format!(
+                "Alan adi ana etiketinde yogun sayisal karakter kullanimi ({}/{})",
+                digit_count,
+                main_label.len()
+            ));
         }
 
         // 4. Typosquatting & Phishing Detection with Leetspeak Normalization
         let mut typosquat_found = false;
-        
+
         if Self::detect_idn_homograph(&domain) {
             risk_score += 0.95;
-            reasons.push("Kritik Uyari: IDN Homograph / Punycode (Karisik Alfabe) Spoofing Tespiti".to_string());
+            reasons.push(
+                "Kritik Uyari: IDN Homograph / Punycode (Karisik Alfabe) Spoofing Tespiti"
+                    .to_string(),
+            );
             typosquat_found = true;
         }
 
-        let leet_normalized: String = main_label.chars().map(|c| match c {
-            '0' => 'o',
-            '1' => 'l',
-            '3' => 'e',
-            '4' => 'a',
-            '5' => 's',
-            '7' => 't',
-            '@' => 'a',
-            _ => c,
-        }).collect();
+        let leet_normalized: String = main_label
+            .chars()
+            .map(|c| match c {
+                '0' => 'o',
+                '1' => 'l',
+                '3' => 'e',
+                '4' => 'a',
+                '5' => 's',
+                '7' => 't',
+                '@' => 'a',
+                _ => c,
+            })
+            .collect();
 
         for &target in self.known_targets {
             if main_label == target || is_official_brand_domain {
@@ -406,9 +484,14 @@ impl DgaClassifier {
                 typosquat_found = true;
                 break;
             }
-            if (main_label.contains(target) || leet_normalized.contains(target)) && main_label.len() > target.len() + 2 {
+            if (main_label.contains(target) || leet_normalized.contains(target))
+                && main_label.len() > target.len() + 2
+            {
                 risk_score += 0.50;
-                reasons.push(format!("Guvenilir marka adini ('{}') iceren sahte tuzak kombinasyonu", target));
+                reasons.push(format!(
+                    "Guvenilir marka adini ('{}') iceren sahte tuzak kombinasyonu",
+                    target
+                ));
                 typosquat_found = true;
                 break;
             }
@@ -432,9 +515,15 @@ impl DgaClassifier {
         };
         for part in non_tld_parts {
             for &kw in self.tracker_keywords {
-                if part == &kw || part.starts_with(&format!("{}-", kw)) || part.ends_with(&format!("-{}", kw)) {
+                if part == &kw
+                    || part.starts_with(&format!("{}-", kw))
+                    || part.ends_with(&format!("-{}", kw))
+                {
                     risk_score += 0.50;
-                    reasons.push(format!("Reklam veya telemetri altyapi anahtar kelimesi tespit edildi: '{}'", kw));
+                    reasons.push(format!(
+                        "Reklam veya telemetri altyapi anahtar kelimesi tespit edildi: '{}'",
+                        kw
+                    ));
                     tracker_found = true;
                     break;
                 }
@@ -444,13 +533,19 @@ impl DgaClassifier {
         // 6. Suspicious TLD Scoring
         if self.suspicious_tlds.contains(&tld) {
             risk_score += 0.20;
-            reasons.push(format!("Kotuye kullanim orani yuksek TLD uzantisi: '.{}'", tld));
+            reasons.push(format!(
+                "Kotuye kullanim orani yuksek TLD uzantisi: '.{}'",
+                tld
+            ));
         }
 
         // 7. Excessive Subdomain Tree Depth
         if parts.len() >= 5 {
             risk_score += 0.20;
-            reasons.push(format!("Supheli alt alan adi derinligi ({} kademe)", parts.len()));
+            reasons.push(format!(
+                "Supheli alt alan adi derinligi ({} kademe)",
+                parts.len()
+            ));
         }
 
         // Clamp risk score to 1.0

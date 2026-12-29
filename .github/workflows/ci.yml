@@ -48,29 +48,48 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_*.py' -v
 
       - name: Shell syntax
-        run: bash -n build.sh uninstall.sh omablock-dashboard omablock-status omablock.install extensions/build-chrome-zip.sh
+        run: bash -n build.sh uninstall.sh omablock-dashboard omablock-status omablock.install extensions/build-chrome-zip.sh extensions/build-firefox-xpi.sh
 
       - name: ShellCheck
-        run: shellcheck omablock-dashboard omablock-status build.sh uninstall.sh
+        run: shellcheck omablock-dashboard omablock-status build.sh uninstall.sh extensions/build-chrome-zip.sh extensions/build-firefox-xpi.sh
+
+      - name: Extension generator drift check
+        run: python3 extensions/build-extensions.py --check
+
+      - name: Extension unit tests
+        run: node --test extensions/tests/*.test.mjs
 
       - name: Validate extension rules and versions
         run: |
           node -e '
             const fs = require("fs");
-            const rules = JSON.parse(fs.readFileSync("extensions/chrome/rules.json", "utf8"));
-            const ids = new Set();
-            for (const r of rules) {
-              if (!Number.isInteger(r.id) || r.id < 1 || ids.has(r.id)) throw new Error("bad or duplicate rule id " + r.id);
-              ids.add(r.id);
+            const rulesets = ["rules/ads_trackers.json", "rules/privacy_params.json", "rules/annoyances.json"];
+            const counts = {};
+            for (const target of ["chrome", "firefox"]) {
+              for (const rel of rulesets) {
+                const rules = JSON.parse(fs.readFileSync(`extensions/${target}/${rel}`, "utf8"));
+                const ids = new Set();
+                for (const r of rules) {
+                  if (!Number.isInteger(r.id) || r.id < 1 || ids.has(r.id)) throw new Error(`${target}/${rel}: bad or duplicate rule id ${r.id}`);
+                  ids.add(r.id);
+                }
+                if (rel === "rules/ads_trackers.json" && rules.length < 2500) {
+                  throw new Error(`${target}/${rel}: expected >= 2500 rules, got ${rules.length}`);
+                }
+                counts[`${target}:${rel}`] = rules.length;
+              }
             }
-            const ext = JSON.parse(fs.readFileSync("extensions/chrome/manifest.json", "utf8")).version;
-            const popup = fs.readFileSync("extensions/chrome/popup.html", "utf8");
-            if (!popup.includes(">v" + ext + "<")) throw new Error("popup.html version badge does not match extension " + ext);
+            const chromeExt = JSON.parse(fs.readFileSync("extensions/chrome/manifest.json", "utf8")).version;
+            const firefoxExt = JSON.parse(fs.readFileSync("extensions/firefox/manifest.json", "utf8")).version;
+            const chromePopup = fs.readFileSync("extensions/chrome/popup.html", "utf8");
+            const firefoxPopup = fs.readFileSync("extensions/firefox/popup.html", "utf8");
+            if (!chromePopup.includes(">v" + chromeExt + "<")) throw new Error("chrome popup.html version badge mismatch " + chromeExt);
+            if (!firefoxPopup.includes(">v" + firefoxExt + "<")) throw new Error("firefox popup.html version badge mismatch " + firefoxExt);
             const plugin = JSON.parse(fs.readFileSync("manifest.json", "utf8")).version;
             const cargo = /^version = "([^"]+)"/m.exec(fs.readFileSync("Cargo.toml", "utf8"))[1];
             const pkg = /^pkgver=(.+)$/m.exec(fs.readFileSync("PKGBUILD", "utf8"))[1];
             const panel = /pluginVersion: "([^"]+)"/.exec(fs.readFileSync("Panel.qml", "utf8"))[1];
-            const all = { plugin, cargo, pkg, panel };
+            const all = { plugin, cargo, pkg, panel, chromeExt, firefoxExt };
             if (new Set(Object.values(all)).size !== 1) throw new Error("version mismatch: " + JSON.stringify(all));
-            console.log("rules:", rules.length, "versions:", JSON.stringify(all), "extension:", ext);
+            console.log("rules:", JSON.stringify(counts), "versions:", JSON.stringify(all));
           '

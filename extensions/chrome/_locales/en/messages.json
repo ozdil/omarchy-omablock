@@ -3,7 +3,7 @@
     "message": "OmaBlock Shield Bridge"
   },
   "extDescription": {
-    "message": "Ad, tracker and cosmetic element blocking bridge for the OmaBlock shield on Omarchy."
+    "message": "Ad, tracker, query-parameter and annoyance blocking bridge for OmaBlock on Omarchy Linux."
   },
   "activePage": {
     "message": "Active page:"
@@ -20,11 +20,59 @@
   "whitelisted": {
     "message": "Allowed (whitelist)"
   },
-  "disableHere": {
-    "message": "Turn off shield on this site"
+  "pausedStatus": {
+    "message": "Paused"
   },
-  "enableHere": {
-    "message": "Turn on shield on this site"
+  "siteShield": {
+    "message": "Shield on this site"
+  },
+  "siteShieldSub": {
+    "message": "Filter ads and trackers here"
+  },
+  "pause15m": {
+    "message": "Pause 15 minutes"
+  },
+  "pauseSub": {
+    "message": "Temporarily suspend all filtering"
+  },
+  "stripParams": {
+    "message": "Strip Tracking Params"
+  },
+  "stripParamsSub": {
+    "message": "Remove utm_*, fbclid, gclid, etc."
+  },
+  "annoyances": {
+    "message": "Beacon & Annoyance Shield"
+  },
+  "annoyancesSub": {
+    "message": "Block ping beacons and 3rd-party popups"
+  },
+  "rulesLoading": {
+    "message": "Loading rules..."
+  },
+  "rulesLoaded": {
+    "message": "active DNR rules"
+  },
+  "allowedSuffix": {
+    "message": "allowed"
+  },
+  "syncTitle": {
+    "message": "Desktop Sync (omablock-sync-v2)"
+  },
+  "exportSync": {
+    "message": "Copy Export"
+  },
+  "importSync": {
+    "message": "Import"
+  },
+  "exportCopied": {
+    "message": "Copied sync JSON to clipboard."
+  },
+  "exportReady": {
+    "message": "Export JSON generated above."
+  },
+  "importedSuffix": {
+    "message": "domains imported"
   },
   "unsupportedPage": {
     "message": "Unsupported page"

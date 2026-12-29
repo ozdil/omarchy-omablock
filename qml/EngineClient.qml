@@ -66,7 +66,7 @@ Item {
             onStreamFinished: {
                 var d;
                 try {
-                    d = JSON.parse(String(text || "{}").slice(0, 131072));
+                    d = JSON.parse(String(text || "{}").slice(0, 262144));
                 } catch (e) {
                     console.warn("OmaBlock: unreadable engine status:", e);
                     client.statusError("Unreadable engine status");

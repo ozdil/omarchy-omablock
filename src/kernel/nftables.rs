@@ -78,15 +78,10 @@ impl KernelNetfilter {
         Self::read_state().blackout_active
     }
 
-
     /// Generates safe, declarative nftables ruleset string for OmaBlock kernel enforcement
     pub fn generate_ruleset(blocked_doh_ips: &[IpAddr]) -> String {
         let mut rules = String::new();
-        rules.push_str(&format!(
-            "table {} {} {{\n",
-            Self::FAMILY,
-            Self::TABLE_NAME
-        ));
+        rules.push_str(&format!("table {} {} {{\n", Self::FAMILY, Self::TABLE_NAME));
 
         // Define sets for blocked IP addresses
         rules.push_str("    set bad_ipv4 {\n        type ipv4_addr;\n        flags interval;\n");
@@ -119,9 +114,13 @@ impl KernelNetfilter {
         rules.push_str("    chain output {\n");
         rules.push_str("        type filter hook output priority filter; policy accept;\n\n");
         rules.push_str("        # Restrict drops to encrypted DNS ports (443 DoH, 853 DoT, 53 plaintext) with fast TCP RST\n");
-        rules.push_str("        ip daddr @bad_ipv4 tcp dport { 443, 853 } counter reject with tcp reset\n");
+        rules.push_str(
+            "        ip daddr @bad_ipv4 tcp dport { 443, 853 } counter reject with tcp reset\n",
+        );
         rules.push_str("        ip daddr @bad_ipv4 udp dport { 53, 853 } counter reject with icmp type admin-prohibited\n");
-        rules.push_str("        ip6 daddr @bad_ipv6 tcp dport { 443, 853 } counter reject with tcp reset\n");
+        rules.push_str(
+            "        ip6 daddr @bad_ipv6 tcp dport { 443, 853 } counter reject with tcp reset\n",
+        );
         rules.push_str("        ip6 daddr @bad_ipv6 udp dport { 53, 853 } counter reject with icmpx type admin-prohibited\n");
         rules.push_str("    }\n");
 
@@ -139,7 +138,10 @@ impl KernelNetfilter {
         let summary = if !supported {
             "nftables araci sistemde bulunamadi (kernel destegi pasif)".to_string()
         } else if active {
-            format!("Cekirdek Netfilter kalkani aktif ({} kural devrede)", rule_count)
+            format!(
+                "Cekirdek Netfilter kalkani aktif ({} kural devrede)",
+                rule_count
+            )
         } else {
             "Cekirdek Netfilter kalkani pasif (istege bagli aktif edilebilir)".to_string()
         };

@@ -8,6 +8,7 @@ import "theme"
 Item {
     id: root
 
+    property string mainTab: "shield"
     property bool isEnabled: false
     property int activeRules: 0
     property int totalRules: 0
@@ -19,20 +20,29 @@ Item {
     property bool catMalware: true
     property bool catPopups: true
     property bool catSocial: false
+    property bool catTurkish: true
+    property bool catPhishing: true
 
     property int countAds: 0
     property int countTelemetry: 0
     property int countMalware: 0
     property int countPopups: 0
     property int countSocial: 0
+    property int countTurkish: 0
+    property int countPhishing: 0
 
     property var whitelist: []
     property var blacklist: []
     property string activeListTab: "whitelist"
+    property var liveFeedEntries: []
+    property bool liveFeedLoading: false
 
     property bool dohPrevention: false
+    property bool dohDotSafe: true
     property bool aiProtection: true
     property bool kernelActive: false
+    property bool liveDnsEnabled: false
+    property bool liveDnsActive: false
     property int pauseRemainingSecs: 0
     property string testResultMsg: ""
     property bool isTesting: false
@@ -115,6 +125,10 @@ Item {
         root.runAction([root.enginePath, "--toggle-kernel"]);
     }
 
+    function toggleLiveDns() {
+        root.runAction([root.enginePath, "--set-live-dns", root.liveDnsEnabled ? "false" : "true"]);
+    }
+
     function toggleCategory(cat) {
         root.runAction([root.enginePath, "--toggle-category", cat]);
     }
@@ -150,6 +164,28 @@ Item {
         updateProc.running = true;
     }
 
+    function refreshLiveFeed() {
+        if (liveFeedProc.running) return;
+        root.liveFeedLoading = true;
+        liveFeedProc.command = [root.enginePath, "--live-feed"];
+        liveFeedProc.running = true;
+    }
+
+    function exportBrowserSync() {
+        if (exportSyncProc.running) return;
+        exportSyncProc.command = [root.enginePath, "--export-browser-sync"];
+        exportSyncProc.running = true;
+    }
+
+    function importBrowserSync(raw) {
+        var payload = String(raw || "").trim();
+        if (payload.length === 0) {
+            root.testResultMsg = "Paste omablock-sync-v2 JSON or domains first";
+            return;
+        }
+        root.runAction([root.enginePath, "--import-browser-sync", payload], "Imported browser sync whitelist");
+    }
+
     function applyStatus(d) {
         root.isEnabled = !!d.enabled;
         root.blockingLevel = d.blocking_level || "aggressive";
@@ -158,8 +194,11 @@ Item {
         root.systemHostsActive = !!d.system_hosts_active;
         root.pauseRemainingSecs = Number(d.pause_remaining_secs) || 0;
         root.dohPrevention = !!d.doh_prevention;
+        root.dohDotSafe = d.doh_dot_safe !== undefined ? !!d.doh_dot_safe : true;
         root.aiProtection = !!d.ai_protection;
         root.kernelActive = !!(d.kernel_status && d.kernel_status.is_active);
+        root.liveDnsEnabled = !!d.live_dns_enabled;
+        root.liveDnsActive = !!d.live_dns_active;
         root.whitelist = d.whitelist || [];
         root.blacklist = d.blacklist || [];
         root.networkBlackoutActive = !!d.network_blackout_active;
@@ -173,6 +212,8 @@ Item {
             root.catMalware = !!d.categories.malware;
             root.catPopups = !!d.categories.popups;
             root.catSocial = !!d.categories.social;
+            root.catTurkish = d.categories.turkish !== undefined ? !!d.categories.turkish : true;
+            root.catPhishing = d.categories.phishing !== undefined ? !!d.categories.phishing : true;
         }
 
         if (d.category_counts) {
@@ -181,7 +222,15 @@ Item {
             root.countMalware = Number(d.category_counts.malware) || 0;
             root.countPopups = Number(d.category_counts.popups) || 0;
             root.countSocial = Number(d.category_counts.social) || 0;
+            root.countTurkish = Number(d.category_counts.turkish) || 0;
+            root.countPhishing = Number(d.category_counts.phishing) || 0;
         }
+    }
+
+    TextEdit {
+        id: clipboardHelper
+        visible: false
+        textFormat: TextEdit.PlainText
     }
 
     EngineClient {
@@ -229,6 +278,48 @@ Item {
                 }
             }
         }
+    }
+
+    Process {
+        id: liveFeedProc
+        stdout: StdioCollector {
+            waitForEnd: true
+            onStreamFinished: {
+                try {
+                    var parsed = JSON.parse(String(text || "{}").slice(0, 262144));
+                    root.liveDnsActive = !!parsed.live_dns_active;
+                    root.liveFeedEntries = Array.isArray(parsed.entries) ? parsed.entries : [];
+                } catch (e) {}
+            }
+        }
+        onExited: root.liveFeedLoading = false
+    }
+
+    Process {
+        id: exportSyncProc
+        stdout: StdioCollector {
+            waitForEnd: true
+            onStreamFinished: {
+                var json = String(text || "").trim();
+                if (json.length > 0) {
+                    syncJsonArea.text = json;
+                    clipboardHelper.text = json;
+                    clipboardHelper.selectAll();
+                    clipboardHelper.copy();
+                    root.testResultMsg = "Copied omablock-sync-v2 JSON to clipboard";
+                } else {
+                    root.testResultMsg = "Failed to export browser sync JSON";
+                }
+            }
+        }
+    }
+
+    Timer {
+        id: liveFeedTimer
+        interval: 2500
+        repeat: true
+        running: root.mainTab === "radar"
+        onTriggered: root.refreshLiveFeed()
     }
 
     Timer {
@@ -581,6 +672,49 @@ Item {
             }
         }
 
+        // 3-Tab Navigation Bar
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            Repeater {
+                model: [
+                    { id: "shield", label: "Shield & Profiles" },
+                    { id: "radar", label: "Live DNS Radar" },
+                    { id: "rules", label: "Rules & Sync" }
+                ]
+
+                delegate: Rectangle {
+                    Layout.fillWidth: true
+                    height: 36
+                    radius: Theme.radiusSm
+                    color: root.mainTab === modelData.id ? Theme.bgCardHover : Theme.bgSurface
+                    border.color: root.mainTab === modelData.id ? Theme.accent : Theme.border
+                    border.width: 1
+
+                    Text {
+                        textFormat: Text.PlainText
+                        anchors.centerIn: parent
+                        text: modelData.label
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 11
+                        font.bold: root.mainTab === modelData.id
+                        color: root.mainTab === modelData.id ? Theme.textMain : Theme.textMuted
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            root.mainTab = modelData.id;
+                            if (modelData.id === "radar") root.refreshLiveFeed();
+                        }
+                    }
+                }
+            }
+        }
+
         // Main Body
         RowLayout {
             Layout.fillWidth: true
@@ -589,7 +723,8 @@ Item {
 
             // Left Column: Controls & Category Gauges
             ColumnLayout {
-                Layout.preferredWidth: 440
+                visible: root.mainTab === "shield"
+                Layout.fillWidth: true
                 Layout.fillHeight: true
                 spacing: 12
 
@@ -608,6 +743,7 @@ Item {
                         spacing: 8
 
                         Text {
+                            textFormat: Text.PlainText
                             text: "BLOCKING PROFILE"
                             font.family: Theme.fontFamily
                             font.pixelSize: 11
@@ -622,9 +758,10 @@ Item {
 
                             Repeater {
                                 model: [
+                                    { id: "developer", name: "Developer", desc: "Dev Safe Exempts" },
                                     { id: "standard", name: "Standard", desc: "Basic Filters" },
                                     { id: "aggressive", name: "Aggressive", desc: "Telemetry & Ads" },
-                                    { id: "ultimate", name: "Maximum", desc: "Anti-Popup & Track" }
+                                    { id: "ultimate", name: "Ultimate", desc: "Anti-Popup & Track" }
                                 ]
 
                                 delegate: Rectangle {
@@ -639,6 +776,7 @@ Item {
                                         anchors.centerIn: parent
                                         spacing: 2
                                         Text {
+                                            textFormat: Text.PlainText
                                             Layout.alignment: Qt.AlignHCenter
                                             text: modelData.name
                                             font.family: Theme.fontFamily
@@ -647,6 +785,7 @@ Item {
                                             color: Theme.textMain
                                         }
                                         Text {
+                                            textFormat: Text.PlainText
                                             Layout.alignment: Qt.AlignHCenter
                                             text: modelData.desc
                                             font.family: Theme.fontFamily
@@ -681,6 +820,7 @@ Item {
                         spacing: 8
 
                         Text {
+                            textFormat: Text.PlainText
                             text: "ZERO-TRUST SYSTEM GUARDS (CLICK TO TOGGLE)"
                             font.family: Theme.fontFamily
                             font.pixelSize: 11
@@ -708,9 +848,9 @@ Item {
                                     RowLayout {
                                         spacing: 6
                                         Text { text: Theme.iconLock; font.family: Theme.iconFont; font.pixelSize: 12; color: root.dohPrevention ? Theme.accentSuccess : Theme.textMuted }
-                                        Text { text: "DoH Guard"; font.family: Theme.fontFamily; font.pixelSize: 11; font.bold: true; color: Theme.textMain }
+                                        Text { textFormat: Text.PlainText; text: "DoH Guard"; font.family: Theme.fontFamily; font.pixelSize: 11; font.bold: true; color: Theme.textMain }
                                     }
-                                    Text { text: root.dohPrevention ? "Enforced" : "Permissive"; font.family: Theme.monoFont; font.pixelSize: 10; color: Theme.textMuted }
+                                    Text { textFormat: Text.PlainText; text: root.dohPrevention ? "Enforced" : "Permissive"; font.family: Theme.monoFont; font.pixelSize: 10; color: Theme.textMuted }
                                 }
 
                                 MouseArea {
@@ -737,9 +877,9 @@ Item {
                                     RowLayout {
                                         spacing: 6
                                         Text { text: Theme.iconBrain; font.family: Theme.iconFont; font.pixelSize: 12; color: root.aiProtection ? Theme.accentSuccess : Theme.textMuted }
-                                        Text { text: "AI Heuristics"; font.family: Theme.fontFamily; font.pixelSize: 11; font.bold: true; color: Theme.textMain }
+                                        Text { textFormat: Text.PlainText; text: "AI DGA Guard"; font.family: Theme.fontFamily; font.pixelSize: 11; font.bold: true; color: Theme.textMain }
                                     }
-                                    Text { text: root.aiProtection ? "DGA Active" : "Disabled"; font.family: Theme.monoFont; font.pixelSize: 10; color: Theme.textMuted }
+                                    Text { textFormat: Text.PlainText; text: root.aiProtection ? "DGA Active" : "Disabled"; font.family: Theme.monoFont; font.pixelSize: 10; color: Theme.textMuted }
                                 }
 
                                 MouseArea {
@@ -748,6 +888,35 @@ Item {
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: root.toggleAi()
+                                }
+                            }
+
+                            // Live DNS Sinkhole
+                            Rectangle {
+                                Layout.fillWidth: true
+                                height: 60
+                                radius: Theme.radiusSm
+                                color: liveDnsArea.containsMouse ? Theme.bgCardHover : Theme.bgCard
+                                border.color: root.liveDnsActive ? Theme.accentSuccess : (root.liveDnsEnabled ? Theme.accentWarning : Theme.border)
+                                border.width: 1
+
+                                ColumnLayout {
+                                    anchors.centerIn: parent
+                                    spacing: 4
+                                    RowLayout {
+                                        spacing: 6
+                                        Text { text: Theme.iconPulse; font.family: Theme.iconFont; font.pixelSize: 12; color: root.liveDnsActive ? Theme.accentSuccess : Theme.textMuted }
+                                        Text { textFormat: Text.PlainText; text: "Live DNS"; font.family: Theme.fontFamily; font.pixelSize: 11; font.bold: true; color: Theme.textMain }
+                                    }
+                                    Text { textFormat: Text.PlainText; text: root.liveDnsActive ? "53535 Active" : (root.liveDnsEnabled ? "Enabled" : "Standby"); font.family: Theme.monoFont; font.pixelSize: 10; color: Theme.textMuted }
+                                }
+
+                                MouseArea {
+                                    id: liveDnsArea
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.toggleLiveDns()
                                 }
                             }
 
@@ -766,9 +935,9 @@ Item {
                                     RowLayout {
                                         spacing: 6
                                         Text { text: Theme.iconServer; font.family: Theme.iconFont; font.pixelSize: 12; color: root.kernelActive ? Theme.accentSuccess : Theme.textMuted }
-                                        Text { text: "Netfilter"; font.family: Theme.fontFamily; font.pixelSize: 11; font.bold: true; color: Theme.textMain }
+                                        Text { textFormat: Text.PlainText; text: root.dohDotSafe ? "Netfilter • DoT-Safe" : "Netfilter"; font.family: Theme.fontFamily; font.pixelSize: 11; font.bold: true; color: Theme.textMain }
                                     }
-                                    Text { text: root.kernelActive ? "Kernel Active" : "Host Fallback"; font.family: Theme.monoFont; font.pixelSize: 10; color: Theme.textMuted }
+                                    Text { textFormat: Text.PlainText; text: root.kernelActive ? "Kernel Active" : "Host Fallback"; font.family: Theme.monoFont; font.pixelSize: 10; color: Theme.textMuted }
                                 }
 
                                 MouseArea {
@@ -798,6 +967,7 @@ Item {
                         spacing: 8
 
                         Text {
+                            textFormat: Text.PlainText
                             text: "FILTER CATEGORIES (CLICK TO TOGGLE)"
                             font.family: Theme.fontFamily
                             font.pixelSize: 11
@@ -812,7 +982,9 @@ Item {
                                 { id: "telemetry", name: "Telemetry & Analytics", count: root.countTelemetry, icon: Theme.iconPulse, active: root.catTelemetry },
                                 { id: "malware", name: "Malware & Phishing C2", count: root.countMalware, icon: Theme.iconShield, active: root.catMalware },
                                 { id: "popups", name: "Popups & Fake Overlays", count: root.countPopups, icon: Theme.iconTimes, active: root.catPopups },
-                                { id: "social", name: "Social Trackers & Widgets", count: root.countSocial, icon: Theme.iconExternal, active: root.catSocial }
+                                { id: "social", name: "Social Trackers & Widgets", count: root.countSocial, icon: Theme.iconExternal, active: root.catSocial },
+                                { id: "turkish", name: "Turkish Ad Shield", count: root.countTurkish, icon: Theme.iconFilter, active: root.catTurkish },
+                                { id: "phishing", name: "Phishing Shield", count: root.countPhishing, icon: Theme.iconShieldCheck, active: root.catPhishing }
                             ]
 
                             delegate: Rectangle {
@@ -1007,8 +1179,9 @@ Item {
                 }
             }
 
-            // Right Column: Whitelist / Blacklist Manager
+            // Right Column: Whitelist / Blacklist & Sync Manager
             Rectangle {
+                visible: root.mainTab === "rules"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 radius: Theme.radiusMd
@@ -1258,6 +1431,310 @@ Item {
                                   ? "No custom domain whitelist overrides defined.\nAll active community rules applied."
                                   : "No custom blacklist domains defined.\nEnter a domain above to sinkhole it."
                             horizontalAlignment: Text.AlignHCenter
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 12
+                            color: Theme.textMuted
+                        }
+                    }
+
+                    // Browser Sync (omablock-sync-v2)
+                    Rectangle {
+                        Layout.fillWidth: true
+                        height: 112
+                        radius: Theme.radiusSm
+                        color: Theme.bgCard
+                        border.color: Theme.border
+                        border.width: 1
+
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.margins: 10
+                            spacing: 6
+
+                            Text {
+                                textFormat: Text.PlainText
+                                text: "BROWSER SYNC (CHROME & FIREFOX • omablock-sync-v2)"
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 10
+                                font.bold: true
+                                color: Theme.textMuted
+                            }
+
+                            BoundedTextInput {
+                                id: syncJsonArea
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                multiline: true
+                                maxLength: 65536
+                                maxPasteBytes: 65536
+                                font.family: Theme.monoFont
+                                font.pixelSize: 10
+                                color: Theme.textMain
+                                placeholderText: "Paste omablock-sync-v2 JSON, JSON array, or domains..."
+                                placeholderTextColor: Theme.textDim
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    height: 28
+                                    radius: Theme.radiusSm
+                                    color: copySyncArea.containsMouse ? Theme.bgCardHover : Theme.bgSurface
+                                    border.color: Theme.border
+                                    border.width: 1
+
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        anchors.centerIn: parent
+                                        text: "Copy Browser Sync JSON"
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: 10
+                                        font.bold: true
+                                        color: Theme.textMain
+                                    }
+
+                                    MouseArea {
+                                        id: copySyncArea
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.exportBrowserSync()
+                                    }
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    height: 28
+                                    radius: Theme.radiusSm
+                                    color: importSyncArea.containsMouse ? Theme.bgCardHover : Theme.bgSurface
+                                    border.color: Theme.accent
+                                    border.width: 1
+
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        anchors.centerIn: parent
+                                        text: "Import Browser Sync JSON"
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: 10
+                                        font.bold: true
+                                        color: Theme.textMain
+                                    }
+
+                                    MouseArea {
+                                        id: importSyncArea
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.importBrowserSync(syncJsonArea.text)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Live DNS Radar Tab
+            Rectangle {
+                visible: root.mainTab === "radar"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                radius: Theme.radiusMd
+                color: Theme.bgSurface
+                border.color: Theme.border
+                border.width: 1
+                clip: true
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 14
+                    spacing: 10
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: root.liveDnsActive ? "LIVE DNS RADAR • ACTIVE (127.0.0.1:53535)" : "LIVE DNS RADAR • STANDBY"
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 11
+                            font.bold: true
+                            color: root.liveDnsActive ? Theme.accentSuccess : Theme.textMuted
+                        }
+
+                        Rectangle {
+                            width: 84
+                            height: 28
+                            radius: Theme.radiusSm
+                            color: radarRefreshArea.containsMouse ? Theme.bgCardHover : Theme.bgCard
+                            border.color: Theme.border
+                            border.width: 1
+
+                            Text {
+                                textFormat: Text.PlainText
+                                anchors.centerIn: parent
+                                text: root.liveFeedLoading ? "Reading..." : "Refresh"
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 10
+                                font.bold: true
+                                color: Theme.textMain
+                            }
+
+                            MouseArea {
+                                id: radarRefreshArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.refreshLiveFeed()
+                            }
+                        }
+                    }
+
+                    ListView {
+                        id: radarListView
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        spacing: 6
+                        model: root.liveFeedEntries
+
+                        delegate: Rectangle {
+                            width: radarListView.width
+                            height: 44
+                            radius: Theme.radiusSm
+                            color: Theme.bgCard
+                            border.color: Theme.border
+                            border.width: 1
+                            clip: true
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 10
+                                spacing: 8
+
+                                Rectangle {
+                                    width: 72
+                                    height: 22
+                                    radius: 3
+                                    color: Theme.bgSurface
+                                    border.color: (modelData.action === "dga_blocked" || modelData.action === "cname_cloaked")
+                                                  ? Theme.accentDanger
+                                                  : ((modelData.action === "blocked" || modelData.action === "dga_flagged") ? Theme.accentWarning : Theme.accentSuccess)
+                                    border.width: 1
+
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        anchors.centerIn: parent
+                                        text: modelData.action === "cname_cloaked"
+                                              ? "CNAME"
+                                              : (modelData.action === "dga_blocked"
+                                                 ? "DGA BLK"
+                                                 : (modelData.action === "dga_flagged"
+                                                    ? "DGA FLG"
+                                                    : (modelData.action === "blocked" ? "BLOCKED" : "ALLOWED")))
+                                        font.family: Theme.monoFont
+                                        font.pixelSize: 9
+                                        font.bold: true
+                                        color: Theme.textMain
+                                    }
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 1
+
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        Layout.fillWidth: true
+                                        text: String(modelData.domain || "")
+                                        font.family: Theme.monoFont
+                                        font.pixelSize: 11
+                                        color: Theme.textMain
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        Layout.fillWidth: true
+                                        text: String(modelData.qtype || "A") + " • " + String(modelData.category || "")
+                                              + (modelData.target ? (" -> " + String(modelData.target)) : "")
+                                        font.family: Theme.monoFont
+                                        font.pixelSize: 9
+                                        color: Theme.textMuted
+                                        elide: Text.ElideRight
+                                    }
+                                }
+
+                                Rectangle {
+                                    width: 52
+                                    height: 24
+                                    radius: 3
+                                    color: allowPillArea.containsMouse ? Theme.bgCardHover : Theme.bgSurface
+                                    border.color: Theme.accentSuccess
+                                    border.width: 1
+
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        anchors.centerIn: parent
+                                        text: "Allow"
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: 10
+                                        color: Theme.textMain
+                                    }
+
+                                    MouseArea {
+                                        id: allowPillArea
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.addWhitelist(String(modelData.domain || ""))
+                                    }
+                                }
+
+                                Rectangle {
+                                    width: 52
+                                    height: 24
+                                    radius: 3
+                                    color: blockPillArea.containsMouse ? Theme.bgCardHover : Theme.bgSurface
+                                    border.color: Theme.accentDanger
+                                    border.width: 1
+
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        anchors.centerIn: parent
+                                        text: "Block"
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: 10
+                                        color: Theme.textMain
+                                    }
+
+                                    MouseArea {
+                                        id: blockPillArea
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.addBlacklist(String(modelData.domain || ""))
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            anchors.centerIn: parent
+                            width: parent.width - 24
+                            wrapMode: Text.WordWrap
+                            visible: root.liveFeedEntries.length === 0
+                            horizontalAlignment: Text.AlignHCenter
+                            text: root.liveDnsActive
+                                  ? "Waiting for DNS queries on 127.0.0.1:53535 (zero-PII RAM buffer)."
+                                  : "Live DNS daemon is offline. Start omablock-engine --dns-daemon to populate the Radar feed."
                             font.family: Theme.fontFamily
                             font.pixelSize: 12
                             color: Theme.textMuted

@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="color-scheme" content="light dark">
+  <title>OmaBlock Shield Bridge</title>
+  <style>
+    :root {
+      --bg-light: #f8fafc;
+      --bg-dark: #0f172a;
+      --card-light: #ffffff;
+      --card-dark: #1e293b;
+      --border-light: #cbd5e1;
+      --border-dark: #334155;
+      --text-light: #0f172a;
+      --text-dark: #f8fafc;
+      --muted-light: #475569;
+      --muted-dark: #cbd5e1;
+      --accent-light: #15803d;
+      --accent-dark: #4ade80;
+      --accent-text-light: #ffffff;
+      --accent-text-dark: #052e16;
+      --warn-light: #b45309;
+      --warn-dark: #fbbf24;
+      --focus-light: #1d4ed8;
+      --focus-dark: #93c5fd;
+      --scrollbar-thumb-light: #64748b;
+      --scrollbar-thumb-dark: #94a3b8;
+      --scrollbar-track-light: #e2e8f0;
+      --scrollbar-track-dark: #1e293b;
+
+      --bg: var(--bg-light);
+      --card: var(--card-light);
+      --border: var(--border-light);
+      --text: var(--text-light);
+      --muted: var(--muted-light);
+      --accent-color: var(--accent-light);
+      --accent-text: var(--accent-text-light);
+      --warn-color: var(--warn-light);
+      --focus-color: var(--focus-light);
+      --scrollbar-thumb: var(--scrollbar-thumb-light);
+      --scrollbar-track: var(--scrollbar-track-light);
+
+      color-scheme: light dark;
+      accent-color: var(--accent-color);
+      scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+      scrollbar-width: thin;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: var(--bg-dark);
+        --card: var(--card-dark);
+        --border: var(--border-dark);
+        --text: var(--text-dark);
+        --muted: var(--muted-dark);
+        --accent-color: var(--accent-dark);
+        --accent-text: var(--accent-text-dark);
+        --warn-color: var(--warn-dark);
+        --focus-color: var(--focus-dark);
+        --scrollbar-thumb: var(--scrollbar-thumb-dark);
+        --scrollbar-track: var(--scrollbar-track-dark);
+      }
+    }
+
+    @supports (color: light-dark(white, black)) {
+      :root {
+        --bg: light-dark(var(--bg-light), var(--bg-dark));
+        --card: light-dark(var(--card-light), var(--card-dark));
+        --border: light-dark(var(--border-light), var(--border-dark));
+        --text: light-dark(var(--text-light), var(--text-dark));
+        --muted: light-dark(var(--muted-light), var(--muted-dark));
+        --accent-color: light-dark(var(--accent-light), var(--accent-dark));
+        --accent-text: light-dark(var(--accent-text-light), var(--accent-text-dark));
+        --warn-color: light-dark(var(--warn-light), var(--warn-dark));
+        --focus-color: light-dark(var(--focus-light), var(--focus-dark));
+        --scrollbar-thumb: light-dark(var(--scrollbar-thumb-light), var(--scrollbar-thumb-dark));
+        --scrollbar-track: light-dark(var(--scrollbar-track-light), var(--scrollbar-track-dark));
+      }
+    }
+
+    @supports not (scrollbar-color: auto) {
+      :root,
+      body {
+        scrollbar-width: auto;
+      }
+      ::-webkit-scrollbar {
+        width: 8px;
+        height: 8px;
+      }
+      ::-webkit-scrollbar-thumb {
+        background: var(--scrollbar-thumb);
+      }
+      ::-webkit-scrollbar-track {
+        background: var(--scrollbar-track);
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      width: 310px;
+      max-height: 540px;
+      overflow-y: auto;
+      margin: 0;
+      padding: 12px;
+      font-family: ui-monospace, "JetBrainsMono Nerd Font", monospace, sans-serif;
+      background-color: var(--bg);
+      color: var(--text);
+      font-size: 12px;
+      line-height: 1.35;
+      scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+      scrollbar-width: thin;
+    }
+
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 8px;
+    }
+
+    .title {
+      font-weight: 700;
+      font-size: 13px;
+      color: var(--accent-color);
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 6px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      font-size: 10px;
+      color: var(--muted);
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px;
+      margin-bottom: 8px;
+    }
+
+    .site-label {
+      font-size: 10px;
+      color: var(--muted);
+      margin-bottom: 2px;
+    }
+
+    .site-domain {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .status-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      margin-top: 6px;
+    }
+
+    .status-badge {
+      font-weight: 700;
+      color: var(--accent-color);
+    }
+
+    .status-badge.whitelisted,
+    .status-badge.paused {
+      color: var(--warn-color);
+    }
+
+    .status-badge.disabled {
+      color: var(--muted);
+    }
+
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 0;
+      cursor: pointer;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .switch-row:last-child {
+      border-bottom: 0;
+      padding-bottom: 0;
+    }
+
+    .switch-row:first-child {
+      padding-top: 0;
+    }
+
+    .switch-label {
+      font-size: 11px;
+      color: var(--text);
+      flex: 1;
+    }
+
+    .switch-sub {
+      display: block;
+      font-size: 10px;
+      color: var(--muted);
+    }
+
+    input[type="checkbox"][switch] {
+      accent-color: var(--accent-color);
+      margin: 0;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    input[type="checkbox"][switch]:focus-visible,
+    button:focus-visible,
+    textarea:focus-visible {
+      outline: 3px solid var(--focus-color);
+      outline-offset: 2px;
+    }
+
+    /* Progressive styled switch fallback for engines without native <input switch> */
+    input[type="checkbox"][switch].switch-fallback {
+      appearance: none;
+      -webkit-appearance: none;
+      position: relative;
+      width: 36px;
+      height: 20px;
+      border-radius: 999px;
+      background: var(--border);
+      border: 1px solid var(--muted);
+      vertical-align: middle;
+    }
+
+    input[type="checkbox"][switch].switch-fallback::before {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: var(--card);
+    }
+
+    input[type="checkbox"][switch].switch-fallback:checked {
+      background: var(--accent-color);
+      border-color: var(--accent-color);
+    }
+
+    input[type="checkbox"][switch].switch-fallback:checked::before {
+      left: 18px;
+      background: var(--accent-text);
+    }
+
+    input[type="checkbox"][switch]:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .rules-summary {
+      font-size: 10px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .section-title {
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--muted);
+      margin: 0 0 6px 0;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    textarea {
+      width: 100%;
+      min-height: 54px;
+      resize: vertical;
+      padding: 6px;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      font-family: inherit;
+      font-size: 10px;
+      margin-bottom: 6px;
+    }
+
+    .btn-row {
+      display: flex;
+      gap: 6px;
+    }
+
+    button {
+      flex: 1;
+      padding: 6px 8px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 10px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    button:hover:not(:disabled) {
+      border-color: var(--accent-color);
+    }
+
+    button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .sync-msg {
+      margin-top: 6px;
+      font-size: 10px;
+      color: var(--muted);
+      min-height: 14px;
+    }
+
+    .footer {
+      font-size: 10px;
+      color: var(--muted);
+      text-align: center;
+      margin-top: 6px;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <span class="title">OmaBlock Bridge</span>
+    <span class="badge" id="versionBadge">v2.0.0</span>
+  </div>
+
+  <div class="card">
+    <div class="site-label" data-i18n="activePage">Active page:</div>
+    <div class="site-domain" id="activeDomain" data-i18n="unknown">Unknown</div>
+    <div class="status-row">
+      <span data-i18n="shieldStatus">Shield status:</span>
+      <span class="status-badge" id="statusBadge" data-i18n="protected">Protected</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <label class="switch-row" for="siteToggle">
+      <span class="switch-label">
+        <span data-i18n="siteShield">Shield on this site</span>
+        <span class="switch-sub" id="siteSub" data-i18n="siteShieldSub">Filter ads and trackers here</span>
+      </span>
+      <input type="checkbox" switch id="siteToggle" checked>
+    </label>
+
+    <label class="switch-row" for="pauseToggle">
+      <span class="switch-label">
+        <span data-i18n="pause15m">Pause 15 minutes</span>
+        <span class="switch-sub" id="pauseSub" data-i18n="pauseSub">Temporarily suspend all filtering</span>
+      </span>
+      <input type="checkbox" switch id="pauseToggle">
+    </label>
+
+    <label class="switch-row" for="stripParamsToggle">
+      <span class="switch-label">
+        <span data-i18n="stripParams">Strip Tracking Params</span>
+        <span class="switch-sub" data-i18n="stripParamsSub">Remove utm_*, fbclid, gclid, etc.</span>
+      </span>
+      <input type="checkbox" switch id="stripParamsToggle" checked>
+    </label>
+
+    <label class="switch-row" for="annoyancesToggle">
+      <span class="switch-label">
+        <span data-i18n="annoyances">Beacon &amp; Annoyance Shield</span>
+        <span class="switch-sub" data-i18n="annoyancesSub">Block ping beacons and 3rd-party popups</span>
+      </span>
+      <input type="checkbox" switch id="annoyancesToggle" checked>
+    </label>
+  </div>
+
+  <div class="card rules-summary">
+    <span id="ruleCountText" data-i18n="rulesLoading">Loading rules...</span>
+    <span id="wlCountText">0 allowed</span>
+  </div>
+
+  <div class="card">
+    <p class="section-title" data-i18n="syncTitle">Desktop Sync (omablock-sync-v2)</p>
+    <textarea id="syncInput" aria-label="Whitelist sync JSON or domains" placeholder='{"schema":"omablock-sync-v2","whitelist":["example.org"]}'></textarea>
+    <div class="btn-row">
+      <button type="button" id="exportBtn" data-i18n="exportSync">Copy Export</button>
+      <button type="button" id="importBtn" data-i18n="importSync">Import</button>
+    </div>
+    <div class="sync-msg" id="syncMsg" role="status" aria-live="polite"></div>
+  </div>
+
+  <div class="footer" data-i18n="footer">Omarchy Zero-Latency Defense</div>
+
+  <script src="whitelist.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

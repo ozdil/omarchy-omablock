@@ -1,0 +1,71 @@
+[
+  {
+    "id": 1,
+    "priority": 2,
+    "action": {
+      "type": "redirect",
+      "redirect": {
+        "transform": {
+          "queryTransform": {
+            "removeParams": [
+              "utm_source",
+              "utm_medium",
+              "utm_campaign",
+              "utm_term",
+              "utm_content",
+              "utm_id",
+              "fbclid",
+              "gclid",
+              "dclid",
+              "gbraid",
+              "wbraid",
+              "msclkid",
+              "yclid",
+              "mc_eid",
+              "igshid",
+              "twclid",
+              "ttclid",
+              "_hsenc",
+              "_hsmi",
+              "mkt_tok"
+            ]
+          }
+        }
+      }
+    },
+    "condition": {
+      "urlFilter": "*",
+      "resourceTypes": [
+        "main_frame",
+        "sub_frame"
+      ],
+      "excludedRequestDomains": [
+        "accounts.google.com",
+        "login.microsoftonline.com",
+        "login.live.com",
+        "auth0.com",
+        "okta.com",
+        "appleid.apple.com",
+        "github.com",
+        "gitlab.com",
+        "id.twitch.tv",
+        "discord.com",
+        "giris.turkiye.gov.tr"
+      ]
+    }
+  },
+  {
+    "id": 2,
+    "priority": 50,
+    "action": {
+      "type": "allow"
+    },
+    "condition": {
+      "regexFilter": "^https?://[^/]+/(?:.*/)?(?:oauth2?|authorize|token|callback|sso|signin|login)(?:[/?#]|$)",
+      "resourceTypes": [
+        "main_frame",
+        "sub_frame"
+      ]
+    }
+  }
+]

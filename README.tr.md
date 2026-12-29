@@ -10,13 +10,14 @@ OmaBlock; tarayıcı eklentilerine bağımlı kalmadan tüm sistem genelinde rek
 
 ---
 
-## 1.6.0 ile Gelen Yenilikler
+## 2.0.0 ile Gelen Yenilikler
 
-- `Panel.qml` için Omarchy 4.6 / Qt 6.12 uyumluluğu: `Commons.Color.*` kullanımı, dikey çubuk desteği, standart tema belirteçleri, sabit hex renklerin kaldırılması ve yükleme/hata/senkron bekliyor/boş durum ekranları.
-- `omablock-dashboard`: oturum ve XDG ortam değişkenlerini korur, önce `omarchy-shell ozdil.omablock toggle` dener, `--standalone` ve `--cli` seçeneklerini destekler.
-- `Theme.qml`: güvenli `Qt.color(...)` dönüşümü, `mode` yoksa parlaklık tabanlı açık tema algılaması ve `XDG_STATE_HOME` desteği.
-- `omablock-hosts-sync`, `build.sh`, `uninstall.sh`, Rust motoru (`--proto =https`, `O_NOFOLLOW`/`O_NONBLOCK`, askıda sembolik bağ koruması, tutarlı çıkış kodları) ve Chrome eklentisi güvenlik sıkılaştırmaları.
-- CI hattına `ShellCheck` eklendi.
+- **Canlı DNS Sinkhole ve CNAME Uncloaking (`--dns-daemon`):** `127.0.0.1:53535` üzerinde isteğe bağlı UDP/TCP DNS proxy; ters etiketli `DomainTrie`, sıkıştırma döngüsü koruması, canlı DGA engelleme/işaretleme, CNAME maskeleme çözme ve sıfır-PII canlı akış (`--live-feed`).
+- **Eklentiler Arası Tehdit Köprüsü (`$XDG_RUNTIME_DIR/omablock/`):** `0600` izinli `threat_events.jsonl`, `posture.json` ve `live_feed.json`.
+- **Developer Profili ve Bölgesel/Phishing Paketleri:** `sentry.io`, `firebaseio.com`, `npmjs.org`, `crates.io` ve `localhost` istisnalı `Developer` modu, yerleşik `turkish` ve `phishing` paketleri, 4 iş parçacıklı `ETag`/`If-Modified-Since` destekli HTTPS güncelleyici.
+- **DoT-Uyumlu nftables ve Firefox/LibreWolf DoH Politikaları:** `systemd-resolve` için `53`/`853` istisnası, genişletilmiş çözümleyici IP listeleri (AdGuard, NextDNS, CleanBrowsing), isteğe bağlı `--enable-dns-redirect <port>` / `--disable-dns-redirect` ve Firefox/LibreWolf `policies.json` desteği.
+- **OmaBlock Shield Bridge v2.0 (Chrome & Firefox):** 3.000 reklam/izleyici kuralı, 20 parametreli takip URL temizleyici, beacon/rahatsızlık kalkanı, `alarms` destekli 15 dakika duraklatma, 10 Türkçe portal için kozmetik temizlik, açık/koyu tema uyumlu arayüz ve `omablock-sync-v2` JSON içe/dışa aktarım.
+- **3 Sekmeli Omarchy 4.6 QML Arayüzü:** Kalkan ve Profiller, Canlı DNS Radarı (tek tık İzin Ver / Engelle) ve Kurallar ve Senkron.
 
 Tüm liste: [CHANGELOG.md](CHANGELOG.md)
 

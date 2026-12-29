@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.0.0
+
+### Added
+
+- **Live DNS Sinkhole & CNAME Uncloaking (`src/dns_proxy.rs`, `src/trie.rs`)**: Optional local RFC 1035 UDP/TCP proxy (`--dns-daemon [--port <u16>]`, default `127.0.0.1:53535`) backed by a reversed-label `DomainTrie` (exact, wildcard, and whitelist overrides; zero `unsafe`), strict 4096-byte packet & 16-jump compression-loop guards, live DGA blocking/flagging, answer-section `CNAME` uncloaking rewrite, volatile 200-entry zero-PII `live_feed.json` (`--live-feed`), and `dns.lock` + `PR_SET_PDEATHSIG` lifecycle safety.
+- **Cross-Plugin Threat & Posture Bridge (`$XDG_RUNTIME_DIR/omablock/`)**: Atomically writes mode-`0600` `O_NOFOLLOW` `threat_events.jsonl` (capped at 500 lines / 256 KiB), `posture.json` (updated on every status/apply/pause/toggle even when `--dns-daemon` is off), and `live_feed.json`.
+- **Developer Profile & Regional/Phishing Packs (`src/compiler.rs`)**: Added `BlockingLevel::Developer` (`developer`) with exemptions for `sentry.io`, `firebaseio.com`, `npmjs.org`, `crates.io`, `localhost`, and related developer endpoints; built-in curated `turkish` ad/tracker and `phishing` packs (`--set-cat-turkish`, `--set-cat-phishing`); bounded 4-thread concurrent HTTPS blocklist updater with `ETag` / `If-Modified-Since` caching (`feeds_meta.json`), SHA-256 provenance, and a 10,000-rule minimum sanity guard.
+- **DoT-Safe nftables & Optional DNS Redirect (`omablock-hosts-sync`)**: Exempts `systemd-resolve` numeric UID on `tcp/udp dport { 53, 853 }` so Omarchy 4.6 `omarchy-dns` DoT works seamlessly; expands `bad_ipv4`/`bad_ipv6` sets to include AdGuard, NextDNS, and CleanBrowsing alongside Cloudflare, Google, and Quad9; adds `--enable-dns-redirect <port>` (port `1024..=65535` + owned daemon heartbeat check) and `--disable-dns-redirect`; extends non-clobber `"_omablock_managed": true` DoH-off policies to `/etc/firefox/policies/policies.json` and `/etc/librewolf/policies/policies.json`.
+- **OmaBlock Shield Bridge v2.0 for Chrome AND Firefox (`extensions/`)**: Deterministic generator (`extensions/build-extensions.py` with `--check` mode) emitting both `extensions/chrome/` and `extensions/firefox/` (Gecko MV3 with `data_collection_permissions.required: ["none"]`, real PNG icons, no Chrome `key`), 3,000 ad/tracker DNR rules (`rules/ads_trackers.json`), 20-parameter URL tracking cleaner with OAuth exemptions (`rules/privacy_params.json`), ping/CSP beacon & 3rd-party annoyance rules (`rules/annoyances.json`), `alarms`-backed 15-minute pause, 10-portal Turkish cosmetic cleanup, accessible light/dark `color-scheme` popup UI, `omablock-sync-v2` JSON export/import (`--export-browser-sync`, `--import-browser-sync`), `extensions/build-firefox-xpi.sh`, `extensions/FIREFOX_AMO.md`, and `node --test extensions/tests/*.test.mjs`.
+- **Omarchy 4.6 3-Tab Control UI (`Panel.qml`, `qml/MainWindow.qml`)**: Reorganized into **Shield & Profiles** (4-profile selector, Turkish & Phishing shields, Live DNS Sinkhole toggle, `DoT-Safe` badge on Kernel Netfilter), **Live DNS Radar** (auto-refreshing zero-PII feed with 1-Click Allow/Block pills), and **Rules & Sync** (custom overrides + Copy/Import Browser Sync JSON).
+
+### Changed
+
+- Zero new Rust crate dependencies (`libc`, `serde`, `serde_json` only).
+- Synchronized version `2.0.0` across `manifest.json`, `Cargo.toml`, `Cargo.lock`, `PKGBUILD`, `Panel.qml`, Chrome & Firefox `manifest.json`, and `popup.html`.
+- Expanded `.github/workflows/ci.yml` with extension drift checking, Node unit tests, ShellCheck for packaging scripts, and multi-target 3-ruleset validation.
+
 ## 1.6.0
 
 ### Changed
