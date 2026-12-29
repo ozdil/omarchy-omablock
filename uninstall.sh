@@ -3,8 +3,14 @@ set -euo pipefail
 
 echo "=== OmaBlock User-Space Removal Script ==="
 
-STATE_DIR="${HOME}/.local/state/omarchy/omablock"
+if [[ -n "${XDG_STATE_HOME:-}" && "${XDG_STATE_HOME}" == /* ]]; then
+    STATE_BASE="${XDG_STATE_HOME}"
+else
+    STATE_BASE="${HOME}/.local/state"
+fi
+STATE_DIR="${STATE_BASE}/omarchy/omablock"
 MANIFEST_FILE="${STATE_DIR}/install_manifest.json"
+BIN_PREFIX="${HOME}/.local/bin/"
 
 # Turn the shield and panic blackout off first so /etc/hosts, the nftables tables and the browser
 # DoH policies are restored while the engine and helper are still installed.
@@ -20,6 +26,11 @@ for engine in "${HOME}/.local/bin/omablock-engine" /usr/bin/omablock-engine; do
         break
     fi
 done
+
+if [[ -L "${STATE_DIR}" || -L "${MANIFEST_FILE}" ]]; then
+    echo "Security Error: State directory or manifest is a symlink; aborting removal." >&2
+    exit 1
+fi
 
 if [[ ! -f "${MANIFEST_FILE}" ]]; then
     echo "Notice: No OmaBlock installation manifest found at ${MANIFEST_FILE}."
@@ -42,6 +53,11 @@ for path, digest in data.get("files", {}).items():
     kept_files=0
     while IFS=$'\t' read -r file_path recorded_hash; do
         if [[ -z "${file_path}" || -z "${recorded_hash}" ]]; then
+            continue
+        fi
+        if [[ "${file_path}" != "${BIN_PREFIX}"* || "${file_path}" == *"/../"* ]]; then
+            echo "Warning: ${file_path} is outside ${BIN_PREFIX}; skipping deletion." >&2
+            kept_files=$((kept_files + 1))
             continue
         fi
 

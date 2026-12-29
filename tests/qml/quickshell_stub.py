@@ -142,6 +142,7 @@ class FileView(QObject):
         self._flag = value
 
     watchChanges = Property(bool, _get_flag, _set_flag)
+    atomicWrites = Property(bool, _get_flag, _set_flag)
     printErrors = Property(bool, _get_flag, _set_flag)
 
     @Slot(result=str)
@@ -163,6 +164,33 @@ class QuickshellSingleton(QObject):
         return os.environ.get(key, "")
 
 
+class CommonsColorSingleton(QObject):
+    def _get_fg(self):
+        return "#e5e5e5"
+
+    def _get_bg(self):
+        return "#111111"
+
+    def _get_accent(self):
+        return "#b8b8b8"
+
+    def _get_urgent(self):
+        return "#ed8796"
+
+    def _get_warning(self):
+        return "#eed49f"
+
+    def _get_popups(self):
+        return {"background": "#1a1a1a", "foreground": "#e5e5e5"}
+
+    foreground = Property(str, _get_fg, constant=True)
+    background = Property(str, _get_bg, constant=True)
+    accent = Property(str, _get_accent, constant=True)
+    urgent = Property(str, _get_urgent, constant=True)
+    warning = Property(str, _get_warning, constant=True)
+    popups = Property("QVariantMap", _get_popups, constant=True)
+
+
 class _ModuleMarker(QObject):
     pass
 
@@ -174,6 +202,8 @@ def main():
     app = QGuiApplication(sys.argv)
     singleton = QuickshellSingleton()
     qmlRegisterSingletonInstance(QuickshellSingleton, "Quickshell", 1, 0, "Quickshell", singleton)
+    color_singleton = CommonsColorSingleton()
+    qmlRegisterSingletonInstance(CommonsColorSingleton, "qs.Commons", 1, 0, "Color", color_singleton)
     engine = QQmlApplicationEngine()
     engine.warnings.connect(lambda warnings: [print("QMLWARN", w.toString(), flush=True) for w in warnings])
     engine.load(QUrl.fromLocalFile(sys.argv[1]))

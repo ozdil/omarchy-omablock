@@ -1,7 +1,5 @@
 # OmaBlock - Omarchy Linux İçin Sıfır Gecikmeli Reklam Engelleyici ve Gizlilik Kalkanı
 
-[![Omarchy Verified Plugin](https://img.shields.io/badge/Omarchy-Verified_Plugin-22c55e?style=for-the-badge&logo=omarchy)](https://github.com/ozdil)
-
 [![Buy Me A Coffee](https://img.shields.io/badge/Buy_Me_A_Coffee-Support_Development-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/ozdil)
 
 ![OmaBlock Preview](preview.png)
@@ -12,14 +10,13 @@ OmaBlock; tarayıcı eklentilerine bağımlı kalmadan tüm sistem genelinde rek
 
 ---
 
-## 1.5.0 ile Gelen Yenilikler
+## 1.6.0 ile Gelen Yenilikler
 
-- Doğru çekirdek kuralları: nftables tabloları doğru yazılıyor ve ayrıcalıklı yardımcı üzerinden uygulanıyor.
-- Daha güvenli `/etc/hosts` senkronu: dosyanın izinlerini ve sahibini koruyan atomik yazma, her kuralın önce alan adı olarak doğrulanması.
-- Duraklatma süresi dolunca kendiliğinden biter. `omablock --restore-hosts` orijinal `/etc/hosts` dosyasını geri yükler.
-- Doğru durum bilgisi: panel gerçek aktif kural sayısını ve her çıkış kodu için anlaşılır bir mesaj gösterir.
-- Türkçe ve İngilizce Chrome / Chromium eklentisi: sekme başına rozet, sayfa açılırken reklam görünmez.
-- Her değişiklikte uçtan uca, Rust ve QML testleri CI'da çalışır.
+- `Panel.qml` için Omarchy 4.6 / Qt 6.12 uyumluluğu: `Commons.Color.*` kullanımı, dikey çubuk desteği, standart tema belirteçleri, sabit hex renklerin kaldırılması ve yükleme/hata/senkron bekliyor/boş durum ekranları.
+- `omablock-dashboard`: oturum ve XDG ortam değişkenlerini korur, önce `omarchy-shell ozdil.omablock toggle` dener, `--standalone` ve `--cli` seçeneklerini destekler.
+- `Theme.qml`: güvenli `Qt.color(...)` dönüşümü, `mode` yoksa parlaklık tabanlı açık tema algılaması ve `XDG_STATE_HOME` desteği.
+- `omablock-hosts-sync`, `build.sh`, `uninstall.sh`, Rust motoru (`--proto =https`, `O_NOFOLLOW`/`O_NONBLOCK`, askıda sembolik bağ koruması, tutarlı çıkış kodları) ve Chrome eklentisi güvenlik sıkılaştırmaları.
+- CI hattına `ShellCheck` eklendi.
 
 Tüm liste: [CHANGELOG.md](CHANGELOG.md)
 

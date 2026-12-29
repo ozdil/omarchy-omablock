@@ -44,13 +44,13 @@ Item {
     property bool idnHomographDetected: false
 
     readonly property string enginePath: {
-        var base = Qt.resolvedUrl(".").toString().replace(/^file:\/\//, "");
+        var base = decodeURIComponent(Qt.resolvedUrl(".").toString().replace(/^file:\/\//, ""));
         var parent = base.replace(/\/qml\/?$/, "");
         return parent + "/omablock-engine";
     }
 
     readonly property string statusPath: {
-        var base = Qt.resolvedUrl(".").toString().replace(/^file:\/\//, "");
+        var base = decodeURIComponent(Qt.resolvedUrl(".").toString().replace(/^file:\/\//, ""));
         var parent = base.replace(/\/qml\/?$/, "");
         return parent + "/omablock-status";
     }
@@ -97,6 +97,7 @@ Item {
     }
 
     function testShield() {
+        if (root.isTesting) return;
         root.isTesting = true;
         root.testResultMsg = "Testing DNS sinks...";
         testProc.running = true;
@@ -145,6 +146,7 @@ Item {
     function updateBlocklists() {
         if (root.isUpdating) return;
         root.isUpdating = true;
+        root.testResultMsg = "Updating blocklists...";
         updateProc.running = true;
     }
 
@@ -186,12 +188,22 @@ Item {
         id: engine
         statusCommand: [root.statusPath]
         onStatusReceived: (d) => root.applyStatus(d)
+        onStatusError: (msg) => {
+            if (!root.testResultMsg) root.testResultMsg = msg;
+        }
         onActionFinished: (exitCode, okMsg) => root.reportAction(exitCode, okMsg)
     }
 
     Process {
         id: updateProc
         command: [root.enginePath, "--update"]
+        stdout: StdioCollector {
+            waitForEnd: true
+            onStreamFinished: {
+                var ok = String(text || "").indexOf("Success: true") !== -1;
+                root.testResultMsg = ok ? "Blocklists updated successfully" : "Blocklist update failed";
+            }
+        }
         onExited: {
             root.isUpdating = false;
             root.refresh();
@@ -273,6 +285,7 @@ Item {
                         color: Theme.textMain
                     }
                     Text {
+                        textFormat: Text.PlainText
                         text: "Zero-Trust Host & DNS Firewall - " + root.activeRules.toLocaleString() + " Active Rules"
                         font.family: Theme.fontFamily
                         font.pixelSize: 11
@@ -304,6 +317,7 @@ Item {
                         }
 
                         Text {
+                            textFormat: Text.PlainText
                             text: root.isEnabled ? "PROTECTION ACTIVE" : (root.pauseRemainingSecs > 0 ? ("PAUSED (" + Math.ceil(root.pauseRemainingSecs / 60) + "m)") : "DISABLED")
                             font.family: Theme.monoFont
                             font.pixelSize: 11
@@ -457,6 +471,7 @@ Item {
                             color: Theme.accentSuccess
                         }
                         Text {
+                            textFormat: Text.PlainText
                             text: "INTEGRITY: " + (root.selfIntegrityHash && root.selfIntegrityHash !== "UNVERIFIED" ? "VERIFIED (" + root.selfIntegrityHash.substring(0, 8) + ")" : "UNVERIFIED")
                             font.family: Theme.monoFont
                             font.pixelSize: 10
@@ -979,6 +994,7 @@ Item {
                         }
 
                         Text {
+                            textFormat: Text.PlainText
                             visible: root.testResultMsg.length > 0
                             text: root.testResultMsg
                             font.family: Theme.monoFont
@@ -999,6 +1015,7 @@ Item {
                 color: Theme.bgSurface
                 border.color: Theme.border
                 border.width: 1
+                clip: true
 
                 ColumnLayout {
                     anchors.fill: parent
@@ -1029,6 +1046,7 @@ Item {
                                     color: root.activeListTab === "whitelist" ? Theme.accentSuccess : Theme.textMuted
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     text: "Whitelist (" + root.whitelist.length + ")"
                                     font.family: Theme.fontFamily
                                     font.pixelSize: 11
@@ -1063,6 +1081,7 @@ Item {
                                     color: root.activeListTab === "blacklist" ? Theme.accentDanger : Theme.textMuted
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     text: "Custom Blacklist (" + root.blacklist.length + ")"
                                     font.family: Theme.fontFamily
                                     font.pixelSize: 11
@@ -1173,6 +1192,7 @@ Item {
                             color: Theme.bgCard
                             border.color: Theme.border
                             border.width: 1
+                            clip: true
 
                             RowLayout {
                                 anchors.fill: parent
@@ -1188,11 +1208,13 @@ Item {
                                 }
 
                                 Text {
+                                    textFormat: Text.PlainText
                                     Layout.fillWidth: true
                                     text: modelData
                                     font.family: Theme.monoFont
                                     font.pixelSize: 11
                                     color: Theme.textMain
+                                    elide: Text.ElideRight
                                 }
 
                                 Rectangle {
@@ -1227,10 +1249,13 @@ Item {
                         }
 
                         Text {
+                            textFormat: Text.PlainText
                             anchors.centerIn: parent
+                            width: parent.width - 24
+                            wrapMode: Text.WordWrap
                             visible: (root.activeListTab === "whitelist" ? root.whitelist.length : root.blacklist.length) === 0
                             text: root.activeListTab === "whitelist"
-                                  ? "No custom domain whitelist overrides defined.\nAll 470k+ community rules applied."
+                                  ? "No custom domain whitelist overrides defined.\nAll active community rules applied."
                                   : "No custom blacklist domains defined.\nEnter a domain above to sinkhole it."
                             horizontalAlignment: Text.AlignHCenter
                             font.family: Theme.fontFamily

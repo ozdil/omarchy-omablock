@@ -70,9 +70,12 @@ BANNER_COMMENT = (
 
 # RFC 1035 domain regex: labels 1-63 chars starting/ending with alphanumeric, separated by single dots.
 # Inner underscores are allowed (as in the engine's validate_domain) since real tracker hosts use them.
+# \Z forbids trailing newlines that $ would otherwise accept.
 DOMAIN_REGEX = re.compile(
-    r"^(?!-)(?:[a-zA-Z0-9](?:[a-zA-Z0-9_-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$"
+    r"^(?!-)(?:[a-zA-Z0-9](?:[a-zA-Z0-9_-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\Z"
 )
+
+TRUSTED_PATH = "/usr/bin:/usr/sbin:/sbin:/bin"
 
 
 POLICY_DIRS = [
@@ -108,6 +111,19 @@ DOH_DOMAINS = {
 }
 
 
+def _read_policy_marker(target: str) -> str:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(target, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return ""
+        with open(fd, "r", encoding="utf-8", closefd=False) as existing_f:
+            return existing_f.read(1024)
+    finally:
+        os.close(fd)
+
+
 def apply_browser_doh_policy():
     """Enforces DnsOverHttpsMode: 'off' in browser enterprise policies so browsers cannot bypass /etc/hosts via DoH.
     Never overwrites pre-existing policies not created and owned by OmaBlock."""
@@ -116,25 +132,31 @@ def apply_browser_doh_policy():
         if (os.path.exists(parent) and not os.path.islink(parent)) or (os.path.exists(pdir) and not os.path.islink(pdir)):
             try:
                 target = os.path.join(pdir, POLICY_FILENAME)
-                if os.path.exists(target):
+                if os.path.lexists(target):
                     if os.path.islink(target):
                         continue
                     try:
-                        with open(target, "r", encoding="utf-8") as existing_f:
-                            existing_content = existing_f.read(1024)
-                            if POLICY_MARKER not in existing_content:
-                                # Preserve existing user policy; do not overwrite
-                                continue
+                        existing_content = _read_policy_marker(target)
+                        if POLICY_MARKER not in existing_content:
+                            # Preserve existing user policy; do not overwrite
+                            continue
                     except Exception:
                         continue
 
                 os.makedirs(pdir, mode=0o755, exist_ok=True)
                 tmp = target + ".tmp"
-                flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+                if os.path.lexists(tmp):
+                    os.unlink(tmp)
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
                 fd = os.open(tmp, flags, 0o644)
-                with open(fd, "w", encoding="utf-8") as f:
-                    f.write(POLICY_CONTENT)
-                os.chmod(tmp, 0o644)
+                try:
+                    with open(fd, "w", encoding="utf-8", closefd=False) as f:
+                        f.write(POLICY_CONTENT)
+                        f.flush()
+                        os.fsync(fd)
+                    os.fchmod(fd, 0o644)
+                finally:
+                    os.close(fd)
                 os.replace(tmp, target)
             except Exception as e:
                 print(f"Warning: Could not write browser DoH policy in {pdir}: {e}", file=sys.stderr)
@@ -144,13 +166,12 @@ def clear_browser_doh_policy():
     """Removes OmaBlock DoH policy strictly if created and owned by OmaBlock."""
     for pdir in POLICY_DIRS:
         target = os.path.join(pdir, POLICY_FILENAME)
-        if os.path.exists(target) and not os.path.islink(target):
+        if os.path.lexists(target) and not os.path.islink(target):
             try:
-                with open(target, "r", encoding="utf-8") as f:
-                    content = f.read(1024)
-                    if POLICY_MARKER not in content:
-                        # Not an OmaBlock managed policy, preserve it
-                        continue
+                content = _read_policy_marker(target)
+                if POLICY_MARKER not in content:
+                    # Not an OmaBlock managed policy, preserve it
+                    continue
                 os.unlink(target)
             except Exception:
                 pass
@@ -158,9 +179,12 @@ def clear_browser_doh_policy():
 
 def flush_dns_cache():
     """Flushes systemd-resolved DNS cache if available."""
+    resolvectl_bin = shutil.which("resolvectl", path=TRUSTED_PATH)
+    if not resolvectl_bin:
+        return
     try:
         subprocess.run(
-            ["resolvectl", "flush-caches"],
+            [resolvectl_bin, "flush-caches"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
@@ -236,8 +260,8 @@ def fsync_dir(path: str):
         os.close(dfd)
 
 
-def copy_hosts_metadata(tmp_path: str):
-    """Gives the replacement file the current hosts file's mode and owner (0644 root if absent)."""
+def copy_hosts_metadata_fd(fd: int):
+    """Gives the replacement file descriptor the current hosts file's mode and owner (0644 root if absent)."""
     mode, uid, gid = 0o644, None, None
     try:
         st = os.lstat(HOSTS_PATH)
@@ -245,9 +269,9 @@ def copy_hosts_metadata(tmp_path: str):
             mode, uid, gid = stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid
     except FileNotFoundError:
         pass
-    os.chmod(tmp_path, mode)
+    os.fchmod(fd, mode)
     if uid is not None and (uid, gid) != (os.geteuid(), os.getegid()):
-        os.chown(tmp_path, uid, gid, follow_symlinks=False)
+        os.fchown(fd, uid, gid)
 
 
 def acquire_helper_lock():
@@ -261,6 +285,11 @@ def acquire_helper_lock():
         os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0),
         0o600,
     )
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        os.close(fd)
+        print("Fatal error: helper lock path is not a regular file.", file=sys.stderr)
+        sys.exit(1)
     fcntl.flock(fd, fcntl.LOCK_EX)
     return fd
 
@@ -286,6 +315,9 @@ def ensure_backup():
         fd = os.open(BACKUP_PATH, flags, 0o644)
         with open(fd, "w", encoding="utf-8", errors="surrogateescape") as dst:
             dst.write(content)
+            dst.flush()
+            os.fsync(dst.fileno())
+        fsync_dir(os.path.dirname(BACKUP_PATH) or ".")
     except FileExistsError:
         pass
     except Exception as e:
@@ -302,8 +334,12 @@ def get_status():
     count = 0
     in_block = False
     try:
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         fd = os.open(HOSTS_PATH, flags)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            print('{"active": false, "rule_count": 0}')
+            return
         with open(fd, "r", encoding="utf-8", errors="ignore") as f:
             for line in f:
                 if BEGIN_MARKER in line:
@@ -370,7 +406,8 @@ def apply_rules(rules_file: str):
                 # Strip port or trailing dot
                 domain = domain.rstrip(".")
                 if (
-                    domain in RESERVED_DOMAINS
+                    len(domain) > 253
+                    or domain in RESERVED_DOMAINS
                     or "." not in domain
                     or domain.endswith((".local", ".localhost", ".localdomain", ".lan", ".internal", ".arpa", ".test", ".invalid"))
                 ):
@@ -398,24 +435,27 @@ def apply_rules(rules_file: str):
         except OSError:
             pass
 
-    # Stream write with O_NOFOLLOW directly to prevent huge memory allocations
+    # Stream write with O_EXCL | O_NOFOLLOW directly to prevent races and huge memory allocations
     try:
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(TEMP_PATH, flags, 0o644)
-        with open(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
-            f.write(clean_hosts)
-            if not clean_hosts.endswith("\n"):
-                f.write("\n")
-            f.write(BEGIN_MARKER + "\n")
-            f.write(BANNER_COMMENT + "\n")
-            for d in valid_domains:
-                f.write(f"0.0.0.0 {d}\n")
-                if d in DOH_DOMAINS:
-                    f.write(f":: {d}\n")
-            f.write(END_MARKER + "\n")
-            f.flush()
-            os.fsync(f.fileno())
-        copy_hosts_metadata(TEMP_PATH)
+        try:
+            with open(fd, "w", encoding="utf-8", errors="surrogateescape", closefd=False) as f:
+                f.write(clean_hosts)
+                if not clean_hosts.endswith("\n"):
+                    f.write("\n")
+                f.write(BEGIN_MARKER + "\n")
+                f.write(BANNER_COMMENT + "\n")
+                for d in valid_domains:
+                    f.write(f"0.0.0.0 {d}\n")
+                    if d in DOH_DOMAINS:
+                        f.write(f":: {d}\n")
+                f.write(END_MARKER + "\n")
+                f.flush()
+                os.fsync(fd)
+            copy_hosts_metadata_fd(fd)
+        finally:
+            os.close(fd)
 
         # Atomic swap
         os.replace(TEMP_PATH, HOSTS_PATH)
@@ -495,7 +535,7 @@ def nft_table_rule_count(nft_bin, table: str):
 
 def write_kernel_state():
     """Publishes the current nft state for the unprivileged engine."""
-    nft_bin = shutil.which("nft")
+    nft_bin = shutil.which("nft", path=TRUSTED_PATH)
     kernel_rules = nft_table_rule_count(nft_bin, KERNEL_TABLE)
     blackout_rules = nft_table_rule_count(nft_bin, BLACKOUT_TABLE)
     state = {
@@ -514,16 +554,21 @@ def write_kernel_state():
         if os.path.lexists(tmp):
             os.unlink(tmp)
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
-        with open(fd, "w", encoding="utf-8") as f:
-            json.dump(state, f)
-        os.chmod(tmp, 0o644)
+        try:
+            with open(fd, "w", encoding="utf-8", closefd=False) as f:
+                json.dump(state, f)
+                f.flush()
+                os.fsync(fd)
+            os.fchmod(fd, 0o644)
+        finally:
+            os.close(fd)
         os.replace(tmp, target)
     except Exception as e:
         print(f"Warning: Could not write kernel state: {e}", file=sys.stderr)
 
 
 def apply_blackout() -> bool:
-    nft_bin = shutil.which("nft")
+    nft_bin = shutil.which("nft", path=TRUSTED_PATH)
     if not nft_bin:
         print("Error: nft is not installed.", file=sys.stderr)
         return False
@@ -531,7 +576,7 @@ def apply_blackout() -> bool:
 
 
 def clear_blackout():
-    nft_bin = shutil.which("nft")
+    nft_bin = shutil.which("nft", path=TRUSTED_PATH)
     if not nft_bin:
         return
     subprocess.run([nft_bin, "delete", "table", "inet", BLACKOUT_TABLE], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
@@ -539,7 +584,7 @@ def clear_blackout():
 
 def apply_nftables_rules():
     """Applies kernel-level Netfilter rules for OmaBlock if nftables is available."""
-    nft_bin = shutil.which("nft")
+    nft_bin = shutil.which("nft", path=TRUSTED_PATH)
     if not nft_bin:
         return
 
@@ -575,7 +620,7 @@ table inet omablock {
 
 def clear_nftables_rules():
     """Flushes OmaBlock kernel Netfilter table if present."""
-    nft_bin = shutil.which("nft")
+    nft_bin = shutil.which("nft", path=TRUSTED_PATH)
     if not nft_bin:
         return
     subprocess.run([nft_bin, "delete", "table", "inet", "omablock"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
@@ -598,35 +643,14 @@ def clear_rules():
 
     clean_hosts = strip_omablock_block(content)
 
-    # Prevent symlink pre-creation attack on TEMP_PATH
-    if os.path.lexists(TEMP_PATH):
-        try:
-            os.unlink(TEMP_PATH)
-        except OSError:
-            pass
-
     try:
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(TEMP_PATH, flags, 0o644)
-        with open(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
-            f.write(clean_hosts)
-            f.flush()
-            os.fsync(f.fileno())
-        copy_hosts_metadata(TEMP_PATH)
-
-        os.replace(TEMP_PATH, HOSTS_PATH)
-        fsync_dir(os.path.dirname(HOSTS_PATH) or ".")
+        write_hosts_atomically(clean_hosts)
     except Exception as e:
         print(f"Fatal error: Failed to clear OmaBlock rules from {HOSTS_PATH}: {e}", file=sys.stderr)
-        if os.path.lexists(TEMP_PATH):
-            try:
-                os.unlink(TEMP_PATH)
-            except OSError:
-                pass
         sys.exit(1)
 
     flush_dns_cache()
-    print("Cleared OmaBlock rules from /etc/hosts.")
+    print(f"Cleared OmaBlock rules from {HOSTS_PATH}.")
 
 
 def require_root(cmd: str):
@@ -644,11 +668,14 @@ def write_hosts_atomically(content: str):
         os.unlink(TEMP_PATH)
     fd = os.open(TEMP_PATH, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
     try:
-        with open(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
-            f.write(content)
-            f.flush()
-            os.fsync(f.fileno())
-        copy_hosts_metadata(TEMP_PATH)
+        try:
+            with open(fd, "w", encoding="utf-8", errors="surrogateescape", closefd=False) as f:
+                f.write(content)
+                f.flush()
+                os.fsync(fd)
+            copy_hosts_metadata_fd(fd)
+        finally:
+            os.close(fd)
         os.replace(TEMP_PATH, HOSTS_PATH)
         fsync_dir(os.path.dirname(HOSTS_PATH) or ".")
     except Exception:
@@ -671,6 +698,9 @@ def restore_backup():
         fd = os.open(PRE_RESTORE_PATH, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
         with open(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
             f.write(current)
+            f.flush()
+            os.fsync(f.fileno())
+        fsync_dir(os.path.dirname(PRE_RESTORE_PATH) or ".")
         write_hosts_atomically(strip_omablock_block(backup))
     except Exception as e:
         print(f"Fatal error: could not restore {HOSTS_PATH}: {e}", file=sys.stderr)
@@ -718,11 +748,15 @@ def main():
         if len(sys.argv) < 3:
             print("Error: Missing rules file path.", file=sys.stderr)
             sys.exit(1)
+        extra_args = sys.argv[3:]
+        if extra_args not in ([], ["--with-kernel"]):
+            print(f"Error: Unexpected arguments: {' '.join(extra_args)}", file=sys.stderr)
+            sys.exit(1)
         if os.geteuid() != 0:
             print("Error: --apply requires root privileges.", file=sys.stderr)
             sys.exit(1)
         apply_rules(sys.argv[2])
-        if "--with-kernel" in sys.argv:
+        if extra_args == ["--with-kernel"]:
             apply_nftables_rules()
         else:
             # Kernel enforcement was switched off: drop any table left from a previous apply.

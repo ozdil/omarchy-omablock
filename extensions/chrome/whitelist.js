@@ -14,8 +14,10 @@ function omablockMatchesHost(hostname, entry) {
 
 // Mirrors the whitelist into dynamic DNR allow rules so whitelisting a site also
 // lifts the network-level blocks from rules.json, not just the cosmetic CSS.
+const OMABLOCK_HOST_RE = /^[a-z0-9](?:[a-z0-9._-]{0,251}[a-z0-9])?$/;
+
 async function omablockSyncAllowRules(whitelist) {
-  const domains = [...new Set((whitelist || []).map(omablockNormalize).filter(Boolean))];
+  const domains = [...new Set((whitelist || []).map(omablockNormalize).filter(d => OMABLOCK_HOST_RE.test(d)))];
   const existing = await chrome.declarativeNetRequest.getDynamicRules();
   const removeRuleIds = existing
     .map(r => r.id)

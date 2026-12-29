@@ -5,6 +5,7 @@ Tests symlink refusal, foreign file preservation, manifest creation, and safe un
 """
 
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -15,12 +16,15 @@ class TestInstallerManifest(unittest.TestCase):
         self.test_dir = tempfile.TemporaryDirectory()
         self.home = self.test_dir.name
         self.env = os.environ.copy()
+        self.env.pop("XDG_STATE_HOME", None)
         real_home = os.path.expanduser("~")
         self.env["HOME"] = self.home
         # build.sh only trusts /usr/bin/cargo or $HOME/.cargo/bin/cargo. With a temp HOME,
-        # expose a rustup-installed cargo there and keep its toolchain and crate cache.
+        # expose the active cargo there and keep its toolchain and crate cache.
         real_cargo = os.path.join(real_home, ".cargo/bin/cargo")
-        if not os.path.exists("/usr/bin/cargo") and os.path.exists(real_cargo):
+        if not os.path.exists(real_cargo):
+            real_cargo = shutil.which("cargo") or ""
+        if not os.path.exists("/usr/bin/cargo") and real_cargo and os.path.exists(real_cargo):
             os.makedirs(os.path.join(self.home, ".cargo/bin"), exist_ok=True)
             os.symlink(real_cargo, os.path.join(self.home, ".cargo/bin/cargo"))
             self.env.setdefault("RUSTUP_HOME", os.path.join(real_home, ".rustup"))

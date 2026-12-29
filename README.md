@@ -1,6 +1,5 @@
 # OmaBlock - Zero-Latency AdBlocker and Privacy Shield for Omarchy Linux
 
-[![Omarchy Verified Plugin](https://img.shields.io/badge/Omarchy-Verified_Plugin-22c55e?style=for-the-badge&logo=omarchy)](https://github.com/ozdil)
 [![Buy Me A Coffee](https://img.shields.io/badge/Buy_Me_A_Coffee-Support_Development-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/ozdil)
 
 ![OmaBlock Preview](preview.png)
@@ -13,14 +12,13 @@ Plugin ID: ozdil.omablock
 
 ---
 
-## What's New in 1.5.0
+## What's New in 1.6.0
 
-- Correct kernel rules: the nftables tables are written correctly and applied through the privileged helper.
-- Safer `/etc/hosts` sync: atomic writes that keep the file's mode and owner, and every rule validated as a domain first.
-- Pause ends on its own, and `omablock --restore-hosts` puts back the original `/etc/hosts`.
-- Accurate status: the panel shows the real number of active rules and a clear message for each exit code.
-- Chrome / Chromium extension in English and Turkish, with a per-tab badge and no ad flash on load.
-- End-to-end, Rust and QML tests run in CI on every change.
+- Omarchy 4.6 / Qt 6.12 compatibility in `Panel.qml` with qualified `Commons.Color.*` tokens, vertical bar sizing, standardized theme tokens, zero hardcoded hex colors, and full loading/error/empty/sync-pending states.
+- Hardened `omablock-dashboard` session env forwarding, `omarchy-shell ozdil.omablock toggle` dispatch, and explicit `--standalone` / `--cli` modes.
+- Safer `Theme.qml` color parsing with luminance-based light-theme detection and `XDG_STATE_HOME` support across QML, scripts, and the Rust engine.
+- Tightened security across `omablock-hosts-sync`, `build.sh`, `uninstall.sh`, Rust engine (`--proto =https`, `O_NOFOLLOW`/`O_NONBLOCK`, dangling-symlink checks, strict exit codes), and Chrome extension.
+- Added `ShellCheck` to CI alongside `cargo clippy`, `cargo test`, privileged E2E tests, and QML runtime tests.
 
 Full list: [CHANGELOG.md](CHANGELOG.md)
 

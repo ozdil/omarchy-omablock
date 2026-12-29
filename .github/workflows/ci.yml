@@ -48,7 +48,10 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_*.py' -v
 
       - name: Shell syntax
-        run: bash -n build.sh uninstall.sh omablock-dashboard omablock-status omablock.install
+        run: bash -n build.sh uninstall.sh omablock-dashboard omablock-status omablock.install extensions/build-chrome-zip.sh
+
+      - name: ShellCheck
+        run: shellcheck omablock-dashboard omablock-status build.sh uninstall.sh
 
       - name: Validate extension rules and versions
         run: |

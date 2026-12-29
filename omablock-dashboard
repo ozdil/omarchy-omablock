@@ -9,19 +9,33 @@ fi
 
 # Re-exec through fixed trusted shell under sanitized environment (/usr/bin/env -i)
 if [ "${OMABLOCK_SECURE_ENV:-0}" != "1" ]; then
-    exec /usr/bin/env -i \
-        PATH="/usr/bin:/bin:${HOME}/.local/bin:${HOME}/.cargo/bin" \
-        HOME="${HOME}" \
-        USER="${USER:-$(/usr/bin/id -un 2>/dev/null || echo "user")}" \
-        LANG="${LANG:-C.UTF-8}" \
-        LC_ALL="${LC_ALL:-C.UTF-8}" \
-        DISPLAY="${DISPLAY:-}" \
-        WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}" \
-        XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(/usr/bin/id -u 2>/dev/null || echo 1000)}" \
-        XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}" \
-        XDG_CACHE_HOME="${XDG_CACHE_HOME:-${HOME}/.cache}" \
-        OMABLOCK_SECURE_ENV=1 \
-        /bin/bash -p "$0" "$@"
+    env_args=(
+        "PATH=/usr/bin:/bin:${HOME}/.local/bin:${HOME}/.cargo/bin"
+        "HOME=${HOME}"
+        "USER=${USER:-$(/usr/bin/id -un 2>/dev/null || echo "user")}"
+        "LANG=${LANG:-C.UTF-8}"
+        "LC_ALL=${LC_ALL:-C.UTF-8}"
+        "XDG_STATE_HOME=${XDG_STATE_HOME:-${HOME}/.local/state}"
+        "XDG_DATA_HOME=${XDG_DATA_HOME:-${HOME}/.local/share}"
+        "XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-${HOME}/.config}"
+        "XDG_CACHE_HOME=${XDG_CACHE_HOME:-${HOME}/.cache}"
+        "XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(/usr/bin/id -u 2>/dev/null || echo 1000)}"
+        "OMABLOCK_SECURE_ENV=1"
+    )
+    for opt_var in \
+        OMARCHY_PATH \
+        WAYLAND_DISPLAY \
+        DISPLAY \
+        DBUS_SESSION_BUS_ADDRESS \
+        XDG_CURRENT_DESKTOP \
+        XDG_SESSION_TYPE \
+        HYPRLAND_INSTANCE_SIGNATURE \
+        QT_QPA_PLATFORM; do
+        if [ -n "${!opt_var:-}" ]; then
+            env_args+=("${opt_var}=${!opt_var}")
+        fi
+    done
+    exec /usr/bin/env -i "${env_args[@]}" /bin/bash -p "$0" "$@"
 fi
 
 # Reject unexpected build and loader controls
@@ -34,6 +48,23 @@ done
 
 DIR="$(cd "$(/usr/bin/dirname "$(/usr/bin/realpath "${BASH_SOURCE[0]}")")" && /usr/bin/pwd)"
 
+MODE="auto"
+if [[ "${1:-}" == "--cli" ]]; then
+    MODE="cli"
+    shift
+elif [[ "${1:-}" == "--standalone" ]]; then
+    MODE="standalone"
+    shift
+fi
+
+# Resolve trusted omarchy-shell binary (prefer /usr/bin, then ${OMARCHY_PATH}/bin)
+OMARCHY_SHELL_BIN=""
+if [[ -x /usr/bin/omarchy-shell ]]; then
+    OMARCHY_SHELL_BIN="/usr/bin/omarchy-shell"
+elif [[ -n "${OMARCHY_PATH:-}" && "${OMARCHY_PATH}" == /* && "${OMARCHY_PATH}" != *..* && -x "${OMARCHY_PATH}/bin/omarchy-shell" ]]; then
+    OMARCHY_SHELL_BIN="${OMARCHY_PATH}/bin/omarchy-shell"
+fi
+
 # Resolve trusted quickshell binary
 QUICKSHELL_BIN=""
 if [[ -x /usr/bin/quickshell ]]; then
@@ -44,15 +75,21 @@ elif [[ -x "${HOME}/.local/bin/quickshell" ]]; then
     QUICKSHELL_BIN="${HOME}/.local/bin/quickshell"
 fi
 
-# Prefer native Quickshell standalone UI if available
-if [[ "${1:-}" != "--cli" && -n "${QUICKSHELL_BIN}" ]]; then
-    if "${QUICKSHELL_BIN}" ipc call ozdil.omablock toggle >/dev/null 2>&1; then
+if [[ "${MODE}" == "auto" ]]; then
+    if [[ -n "${OMARCHY_SHELL_BIN}" ]] && "${OMARCHY_SHELL_BIN}" ozdil.omablock toggle >/dev/null 2>&1; then
         exit 0
     fi
+    if [[ -n "${QUICKSHELL_BIN}" ]] && "${QUICKSHELL_BIN}" ipc call ozdil.omablock toggle >/dev/null 2>&1; then
+        exit 0
+    fi
+fi
+
+if [[ "${MODE}" != "cli" && -n "${QUICKSHELL_BIN}" ]]; then
     # The launcher usually runs from a bin dir; the QML lives in the plugin directory.
+    XDG_CFG="${XDG_CONFIG_HOME:-${HOME}/.config}"
     for QML_SHELL in \
         "${DIR}/qml/shell.qml" \
-        "${HOME}/.config/omarchy/plugins/ozdil.omablock/qml/shell.qml" \
+        "${XDG_CFG}/omarchy/plugins/ozdil.omablock/qml/shell.qml" \
         "/usr/share/omarchy/plugins/ozdil.omablock/qml/shell.qml"; do
         if [[ -f "${QML_SHELL}" ]]; then
             exec "${QUICKSHELL_BIN}" -p "${QML_SHELL}"
@@ -60,11 +97,7 @@ if [[ "${1:-}" != "--cli" && -n "${QUICKSHELL_BIN}" ]]; then
     done
 fi
 
-if [[ "${1:-}" == "--cli" ]]; then
-    shift
-fi
-
-# Fallback: display status in terminal
+# Fallback: display status in terminal (or explicit --cli)
 BIN="${DIR}/omablock-status"
 if [[ -x "${BIN}" ]]; then
     "${BIN}" "$@"

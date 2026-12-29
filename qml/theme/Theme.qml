@@ -7,7 +7,11 @@ QtObject {
     id: root
 
     readonly property string homeDir: Quickshell.env("HOME")
-    readonly property string omarchyStateDir: homeDir + "/.local/state/omarchy/current"
+    readonly property string omarchyStateDir: {
+        var xdgState = Quickshell.env("XDG_STATE_HOME")
+        var base = (xdgState && xdgState.length > 0) ? xdgState : (homeDir + "/.local/state")
+        return base + "/omarchy/current"
+    }
 
     property string themeName: "monotone"
     property bool isDarkTheme: true
@@ -35,9 +39,9 @@ QtObject {
     readonly property int radiusMd: 8
     readonly property int radiusLg: 12
 
-    readonly property string fontFamily: "JetBrainsMono Nerd Font, JetBrains Mono, monospace"
-    readonly property string monoFont: "JetBrainsMono Nerd Font, JetBrains Mono, monospace"
-    readonly property string iconFont: "JetBrainsMono Nerd Font, JetBrains Mono, monospace"
+    readonly property string fontFamily: "JetBrainsMono Nerd Font"
+    readonly property string monoFont: "JetBrainsMono Nerd Font"
+    readonly property string iconFont: "JetBrainsMono Nerd Font"
 
     // Themeable Monochrome Icons (Unicode Font Glyph Standard - Zero Emoji Policy)
     readonly property string iconShield: "\uf132"
@@ -59,6 +63,16 @@ QtObject {
 
     property string lastLoadedRaw: ""
 
+    function safeColor(value, fallback) {
+        try {
+            if (value !== undefined && value !== null && String(value).trim() !== "") {
+                var c = Qt.color(value)
+                if (c && !isNaN(c.r) && !isNaN(c.g) && !isNaN(c.b)) return c
+            }
+        } catch (e) {}
+        return Qt.color(fallback)
+    }
+
     function loadColors(raw) {
         if (!raw || raw.trim().length === 0 || raw === lastLoadedRaw) return
         lastLoadedRaw = raw
@@ -74,47 +88,58 @@ QtObject {
             }
         }
 
-        var mode = dict["mode"] || "dark"
-        root.isDarkTheme = (mode !== "light")
+        var rawBase = dict["background"] || dict["bg"] || ""
+        if (dict["mode"]) {
+            root.isDarkTheme = (String(dict["mode"]).toLowerCase() !== "light")
+        } else if (rawBase !== "") {
+            var probeC = safeColor(rawBase, "#111111")
+            var lum = 0.2126 * probeC.r + 0.7152 * probeC.g + 0.0722 * probeC.b
+            root.isDarkTheme = (lum < 0.5)
+        } else {
+            root.isDarkTheme = true
+        }
 
-        var base = dict["background"] || dict["bg"] || (root.isDarkTheme ? "#111111" : "#f5f5f5")
-        var fg = dict["foreground"] || dict["fg"] || (root.isDarkTheme ? "#e5e5e5" : "#1a1a1a")
-        var acc = dict["accent"] || dict["color4"] || dict["color6"] || "#b8b8b8"
-        var sel = dict["selection"] || dict["selection_background"] || ""
-        var mut = dict["muted"] || dict["color8"] || ""
-        // Parse hex strings into color objects; raw strings have no .r/.g/.b.
-        var fgC = Qt.color(fg)
-        var accC = Qt.color(acc)
+        var baseC = safeColor(rawBase, root.isDarkTheme ? "#111111" : "#f5f5f5")
+        var fgC = safeColor(dict["foreground"] || dict["fg"], root.isDarkTheme ? "#e5e5e5" : "#1a1a1a")
+        var accC = safeColor(dict["accent"] || dict["color4"] || dict["color6"], "#b8b8b8")
+        var selRaw = dict["selection"] || dict["selection_background"] || ""
+        var selC = selRaw ? safeColor(selRaw, baseC) : baseC
+        var mutRaw = dict["muted"] || dict["color8"] || ""
+        var hasMut = mutRaw !== ""
+        var mutC = hasMut ? safeColor(mutRaw, fgC) : Qt.rgba(fgC.r, fgC.g, fgC.b, 0.2)
+        var darkBgC = dict["dark_background"] ? safeColor(dict["dark_background"], Qt.darker(baseC, 1.25)) : Qt.darker(baseC, 1.25)
+        var lightBgC = dict["lighter_background"] ? safeColor(dict["lighter_background"], (selRaw ? selC : Qt.lighter(baseC, 1.3))) : (selRaw ? selC : Qt.lighter(baseC, 1.3))
+        var brightFgC = dict["bright_foreground"] ? safeColor(dict["bright_foreground"], fgC) : fgC
 
-        root.bgBase = base
+        root.bgBase = baseC
 
         if (root.isDarkTheme) {
-            root.bgDark = dict["dark_background"] || Qt.darker(base, 1.25)
-            root.bgSurface = dict["lighter_background"] || (sel ? sel : Qt.lighter(base, 1.3))
-            root.bgCard = (sel && sel !== base) ? sel : Qt.lighter(base, 1.5)
+            root.bgDark = darkBgC
+            root.bgSurface = lightBgC
+            root.bgCard = (selRaw && selC !== baseC) ? selC : Qt.lighter(baseC, 1.5)
             root.bgCardHover = Qt.lighter(root.bgCard, 1.15)
-            root.border = mut ? mut : Qt.rgba(fgC.r, fgC.g, fgC.b, 0.2)
+            root.border = hasMut ? mutC : Qt.rgba(fgC.r, fgC.g, fgC.b, 0.2)
             root.borderLight = Qt.rgba(accC.r, accC.g, accC.b, 0.35)
-            root.textMain = dict["bright_foreground"] || fg
+            root.textMain = brightFgC
             root.textMuted = Qt.rgba(fgC.r, fgC.g, fgC.b, 0.85)
             root.textDim = Qt.rgba(fgC.r, fgC.g, fgC.b, 0.68)
         } else {
-            root.bgDark = Qt.darker(base, 1.08)
-            root.bgSurface = Qt.lighter(base, 1.02)
-            root.bgCard = Qt.darker(base, 1.04)
+            root.bgDark = Qt.darker(baseC, 1.08)
+            root.bgSurface = Qt.lighter(baseC, 1.02)
+            root.bgCard = Qt.darker(baseC, 1.04)
             root.bgCardHover = Qt.darker(root.bgCard, 1.06)
-            root.border = mut ? mut : Qt.rgba(fgC.r, fgC.g, fgC.b, 0.2)
+            root.border = hasMut ? mutC : Qt.rgba(fgC.r, fgC.g, fgC.b, 0.2)
             root.borderLight = Qt.rgba(accC.r, accC.g, accC.b, 0.35)
-            root.textMain = dict["bright_foreground"] || fg
+            root.textMain = brightFgC
             root.textMuted = Qt.rgba(fgC.r, fgC.g, fgC.b, 0.85)
             root.textDim = Qt.rgba(fgC.r, fgC.g, fgC.b, 0.68)
         }
 
-        root.accent = acc
-        root.accentHover = Qt.lighter(acc, 1.15)
-        root.accentSuccess = dict["bright_green"] || dict["green"] || "#a6da95"
-        root.accentWarning = dict["yellow"] || dict["bright_yellow"] || "#eed49f"
-        root.accentDanger = dict["red"] || dict["bright_red"] || "#ed8796"
+        root.accent = accC
+        root.accentHover = Qt.lighter(accC, 1.15)
+        root.accentSuccess = safeColor(dict["bright_green"] || dict["green"], "#a6da95")
+        root.accentWarning = safeColor(dict["yellow"] || dict["bright_yellow"], "#eed49f")
+        root.accentDanger = safeColor(dict["red"] || dict["bright_red"], "#ed8796")
     }
 
     property FileView colorsFile: FileView {

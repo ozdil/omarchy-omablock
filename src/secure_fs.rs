@@ -6,8 +6,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Verifies that the state directory exists with secure 0700 permissions
 pub fn ensure_state_dir(dir: &Path) -> Result<(), String> {
-    if !dir.exists() {
-        fs::create_dir_all(dir).map_err(|e| format!("Failed to create state dir: {}", e))?;
+    if let Err(e) = fs::symlink_metadata(dir) {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            fs::create_dir_all(dir).map_err(|err| format!("Failed to create state dir: {}", err))?;
+        } else {
+            return Err(format!("Failed to read metadata for state dir: {}", e));
+        }
     }
 
     let meta = fs::symlink_metadata(dir).map_err(|e| format!("Failed to read metadata for state dir: {}", e))?;
@@ -38,15 +42,15 @@ pub fn ensure_state_dir(dir: &Path) -> Result<(), String> {
 }
 
 /// Verifies that a target file is safe:
-/// - Not a symlink
+/// - Not a symlink (including dangling symlinks)
 /// - Regular file
 /// - Owned by current user
 pub fn verify_secure_file(path: &Path) -> Result<(), String> {
-    if !path.exists() {
-        return Ok(());
-    }
-
-    let meta = fs::symlink_metadata(path).map_err(|e| format!("Failed to read metadata: {}", e))?;
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("Failed to read metadata: {}", e)),
+    };
     if meta.file_type().is_symlink() {
         return Err(format!("Security violation: Target is a symlink: {:?}", path));
     }
@@ -92,23 +96,28 @@ pub fn atomic_write_secure(path: &Path, data: &[u8]) -> Result<(), String> {
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(&tmp_path)
         .map_err(|e| format!("Failed to create temporary state file: {}", e))?;
 
-    file.set_permissions(Permissions::from_mode(0o600))
-        .map_err(|e| format!("Failed to set 0600 on temporary file: {}", e))?;
-
-    file.write_all(data)
-        .map_err(|e| format!("Failed to write data to temporary file: {}", e))?;
-
-    file.sync_all()
-        .map_err(|e| format!("Failed to sync file to disk: {}", e))?;
-
+    let write_res = (|| -> Result<(), String> {
+        file.set_permissions(Permissions::from_mode(0o600))
+            .map_err(|e| format!("Failed to set 0600 on temporary file: {}", e))?;
+        file.write_all(data)
+            .map_err(|e| format!("Failed to write data to temporary file: {}", e))?;
+        file.sync_all()
+            .map_err(|e| format!("Failed to sync file to disk: {}", e))?;
+        Ok(())
+    })();
     drop(file);
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
 
-    if path.exists() {
-        verify_secure_file(path)?;
+    if let Err(e) = verify_secure_file(path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
     }
 
     fs::rename(&tmp_path, path).map_err(|e| {
@@ -125,7 +134,7 @@ pub fn read_secure_file_bounded(path: &Path, max_bytes: usize) -> Result<String,
 
     let mut file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
         .open(path)
         .map_err(|e| format!("Failed to open file safely with O_NOFOLLOW: {}", e))?;
 
@@ -160,6 +169,17 @@ pub fn read_secure_file(path: &Path) -> Result<String, String> {
     read_secure_file_bounded(path, 1024 * 1024)
 }
 
+
+/// XDG state base directory: $XDG_STATE_HOME when set and absolute, else $HOME/.local/state.
+pub fn state_dir() -> PathBuf {
+    if let Some(xdg) = std::env::var_os("XDG_STATE_HOME") {
+        let p = PathBuf::from(xdg);
+        if p.is_absolute() {
+            return p;
+        }
+    }
+    home_dir().join(".local/state")
+}
 
 /// Home directory of the current user: $HOME when set and absolute, otherwise the
 /// passwd entry for the real uid (pkexec and systemd units may run without HOME).

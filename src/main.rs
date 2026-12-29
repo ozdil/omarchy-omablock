@@ -429,7 +429,7 @@ fn check_pause_expiry(cfg: &mut OmaBlockConfig, rules: &ParsedRules) -> bool {
 }
 
 fn get_state_dir() -> PathBuf {
-    let dir = secure_fs::home_dir().join(".local/state/omarchy/omablock");
+    let dir = secure_fs::state_dir().join("omarchy/omablock");
     let _ = secure_fs::ensure_state_dir(&dir);
     dir
 }
@@ -448,7 +448,7 @@ fn get_active_hosts_path() -> PathBuf {
 
 fn load_config() -> OmaBlockConfig {
     let path = get_config_path();
-    if path.exists() {
+    if fs::symlink_metadata(&path).is_ok() {
         match secure_fs::read_secure_file(&path) {
             Ok(data) => match serde_json::from_str::<OmaBlockConfig>(&data) {
                 Ok(cfg) => return cfg,
@@ -763,9 +763,16 @@ fn load_all_rules() -> ParsedRules {
 
 /// Number of IPv4 sinkhole entries OmaBlock currently has in /etc/hosts.
 fn count_system_hosts_rules() -> usize {
-    match File::open("/etc/hosts") {
-        Ok(file) => count_managed_hosts_rules(BufReader::new(file)),
-        Err(_) => 0,
+    use std::os::unix::fs::OpenOptionsExt;
+    match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open("/etc/hosts")
+    {
+        Ok(file) if file.metadata().map(|m| m.is_file()).unwrap_or(false) => {
+            count_managed_hosts_rules(BufReader::new(file))
+        }
+        _ => 0,
     }
 }
 
@@ -1050,15 +1057,37 @@ fn update_blocklists_online(cfg: &mut OmaBlockConfig, rules: &mut ParsedRules) -
         let deadline = Instant::now() + Duration::from_secs(20);
         let status = subproc::run_cmd_bounded(
             "curl",
-            // Cap each list so a huge or hostile response cannot fill the disk
-            &["-sSL", "--max-time", "18", "--max-filesize", "52428800", url, "-o", temp_str],
+            // Cap each list and restrict to HTTPS (including redirects) so a hostile response cannot fill disk or downgrade protocol
+            &[
+                "-sSL",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--max-time",
+                "18",
+                "--max-filesize",
+                "52428800",
+                url,
+                "-o",
+                temp_str,
+            ],
             &[],
             deadline,
             4096,
         );
 
         if status.is_some() {
-            if let Ok(f) = File::open(&temp_download) {
+            use std::os::unix::fs::OpenOptionsExt;
+            let opened = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+                .open(&temp_download);
+            if let Ok(f) = opened {
+                if !f.metadata().map(|m| m.is_file()).unwrap_or(false) {
+                    let _ = fs::remove_file(&temp_download);
+                    continue;
+                }
                 let reader = BufReader::new(f);
                 for line in reader.lines().map_while(Result::ok) {
                     let line = line.trim();
@@ -1365,7 +1394,7 @@ fn main() {
                     "false" | "0" | "off" => false,
                     _ => {
                         eprintln!("Invalid boolean value: {}", args[2]);
-                        return;
+                        std::process::exit(2);
                     }
                 };
                 cfg.auto_update = val;
@@ -1400,6 +1429,7 @@ fn main() {
             } else {
                 5
             };
+            let mins = mins.max(1);
             let now = get_now_unix();
             cfg.paused_until = Some(now.saturating_add(mins.saturating_mul(60)));
             cfg.enabled = false;
@@ -1506,6 +1536,7 @@ fn main() {
                     println!("Blocking level set to: {} ({} active rules)", level.as_str(), count);
                 } else {
                     eprintln!("Invalid level: '{}'. Choose from: standard, aggressive, ultimate", args[2]);
+                    std::process::exit(2);
                 }
             } else {
                 eprintln!("Usage: omablock-engine --set-level <standard|aggressive|ultimate>");

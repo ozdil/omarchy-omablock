@@ -93,6 +93,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 // The popup waits on this so it reloads the tab only after the rules are in place
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (sender && sender.id && sender.id !== chrome.runtime.id) {
+    return false;
+  }
   if (msg && msg.type === 'omablock-sync-allow-rules') {
     resyncAllowRules().then(ok => sendResponse({ ok }));
     return true;

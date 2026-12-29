@@ -11,8 +11,17 @@ DIR="$(cd "$(/usr/bin/dirname "$(/usr/bin/realpath "${BASH_SOURCE[0]}")")" && /u
 cd "$DIR"
 
 # User state directory and installation manifest
-STATE_DIR="${HOME}/.local/state/omarchy/omablock"
+if [[ -n "${XDG_STATE_HOME:-}" && "${XDG_STATE_HOME}" == /* ]]; then
+    STATE_BASE="${XDG_STATE_HOME}"
+else
+    STATE_BASE="${HOME}/.local/state"
+fi
+STATE_DIR="${STATE_BASE}/omarchy/omablock"
 MANIFEST_FILE="${STATE_DIR}/install_manifest.json"
+if [[ -L "${STATE_DIR}" || -L "${MANIFEST_FILE}" ]]; then
+    echo "Security Error: State directory or manifest is a symlink. Refusing to continue." >&2
+    exit 1
+fi
 /usr/bin/install -d -m 700 "${STATE_DIR}"
 /usr/bin/install -d -m 755 "${HOME}/.local/bin"
 

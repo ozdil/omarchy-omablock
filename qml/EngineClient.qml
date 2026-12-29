@@ -16,6 +16,7 @@ Item {
     property string currentActionMsg: ""
 
     signal statusReceived(var data)
+    signal statusError(string message)
     // exitCode: 0 ok, 1 failed (e.g. privileged sync), 2 rejected input, 4 helper not installed
     signal actionFinished(int exitCode, string okMsg)
 
@@ -68,12 +69,16 @@ Item {
                     d = JSON.parse(String(text || "{}").slice(0, 131072));
                 } catch (e) {
                     console.warn("OmaBlock: unreadable engine status:", e);
+                    client.statusError("Unreadable engine status");
                     return;
                 }
                 client.statusReceived(d);
             }
         }
-        onExited: {
+        onExited: (exitCode) => {
+            if (exitCode !== 0) {
+                client.statusError("Engine status failed (code " + exitCode + ")");
+            }
             if (client.pendingRefresh) {
                 client.pendingRefresh = false;
                 statusProc.running = true;

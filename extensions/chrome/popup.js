@@ -22,21 +22,22 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Query active tab
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab || !tab.url || !tab.url.startsWith('http')) {
-    activeDomainEl.textContent = t('unsupportedPage');
-    statusBadgeEl.textContent = t('disabled');
-    statusBadgeEl.style.color = '#94a3b8';
-    toggleBtn.disabled = true;
-    return;
-  }
-
   let domain = '';
   try {
-    const url = new URL(tab.url);
+    const url = new URL((tab && tab.url) || '');
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      activeDomainEl.textContent = t('unsupportedPage');
+      statusBadgeEl.textContent = t('disabled');
+      statusBadgeEl.style.color = '#94a3b8';
+      toggleBtn.disabled = true;
+      return;
+    }
     domain = url.hostname.toLowerCase();
     activeDomainEl.textContent = domain;
   } catch (e) {
-    activeDomainEl.textContent = t('invalidUrl');
+    activeDomainEl.textContent = tab && tab.url ? t('invalidUrl') : t('unsupportedPage');
+    statusBadgeEl.textContent = t('disabled');
+    statusBadgeEl.style.color = '#94a3b8';
     toggleBtn.disabled = true;
     return;
   }
@@ -87,7 +88,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       updateView();
 
       // Reload tab to apply changes
-      chrome.tabs.reload(tab.id);
+      if (typeof tab.id === 'number') {
+        chrome.tabs.reload(tab.id);
+      }
     } catch (e) {
       statusBadgeEl.textContent = t('error');
     } finally {

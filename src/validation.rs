@@ -34,18 +34,19 @@ pub fn validate_domain(raw: &str) -> Result<String, String> {
         return Err(format!("Domain is a reserved system hostname: {}", s));
     }
 
-    for label in &labels {
+    for (idx, label) in labels.iter().enumerate() {
         if label.is_empty() {
             return Err("Domain contains empty label (e.g. consecutive dots)".to_string());
         }
         if label.len() > 63 {
             return Err("Domain label exceeds 63 characters".to_string());
         }
-        if label.starts_with('-') || label.ends_with('-') {
-            return Err("Domain label cannot start or end with a hyphen".to_string());
+        if label.starts_with('-') || label.ends_with('-') || label.starts_with('_') || label.ends_with('_') {
+            return Err("Domain label cannot start or end with a hyphen or underscore".to_string());
         }
+        let is_tld = idx == labels.len() - 1;
         for ch in label.chars() {
-            if !ch.is_ascii_alphanumeric() && ch != '-' && ch != '_' {
+            if !ch.is_ascii_alphanumeric() && ch != '-' && (is_tld || ch != '_') {
                 return Err(format!("Domain contains invalid character: '{}'", ch));
             }
         }

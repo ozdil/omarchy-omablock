@@ -4,6 +4,7 @@ import QtQuick.Controls
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "qml"
 
@@ -13,10 +14,25 @@ Panel {
   ipcTarget: "ozdil.omablock"
   manageIpc: false
 
-  implicitWidth: button.implicitWidth
-  implicitHeight: button.implicitHeight
+  readonly property bool vertical: bar ? bar.vertical === true : false
+  readonly property real barSize: {
+    if (bar) {
+      var measured = root.vertical ? bar.width : bar.height
+      if (measured > 0) return measured
+    }
+    if (typeof Style !== "undefined" && Style.bar) {
+      if (Style.bar.size > 0) return Style.bar.size
+      if (Style.bar.height > 0) return Style.bar.height
+    }
+    return 28
+  }
+
+  implicitWidth: root.vertical ? root.barSize : button.implicitWidth
+  implicitHeight: root.vertical ? Math.max(button.implicitHeight, root.barSize) : root.barSize
 
   // State properties
+  property bool statusLoaded: false
+  property string statusError: ""
   property bool isEnabled: false
   property int activeRules: 0
   property int totalRules: 0
@@ -53,51 +69,86 @@ Panel {
 
   property string toastMsg: ""
   property bool showAboutModal: false
-  readonly property string manifestPath: Qt.resolvedUrl("manifest.json").toString().replace(/^file:\/\//, "")
-  readonly property string manifestFallbackPath: (Quickshell.env("HOME") || "") + "/.config/omarchy/plugins/ozdil.omablock/manifest.json"
+  readonly property string manifestPath: decodeURIComponent(Qt.resolvedUrl("manifest.json").toString().replace(/^file:\/\//, ""))
+  readonly property string manifestFallbackPath: {
+    var xdgConfig = Quickshell.env("XDG_CONFIG_HOME")
+    if (xdgConfig && xdgConfig.length > 0) {
+      return xdgConfig + "/omarchy/plugins/ozdil.omablock/manifest.json"
+    }
+    var home = Quickshell.env("HOME")
+    return (home && home.length > 0) ? (home + "/.config/omarchy/plugins/ozdil.omablock/manifest.json") : ""
+  }
 
   property string pluginName: "OmaBlock"
-  property string pluginVersion: "1.5.1"
+  property string pluginVersion: "1.6.0"
   property string pluginDescription: "Zero-latency system-wide adblocker, DNS/hosts privacy shield, and OmaBlock Shield Bridge for Chromium on Omarchy Linux."
   property string pluginAuthor: "Ozan Özdil (ozdil)"
   property string pluginLicense: "MIT"
-  property bool pluginVerified: true
+  property bool pluginVerified: false
 
   function loadManifest(rawJson) {
     try {
       if (!rawJson || String(rawJson).trim() === "") return
       var parsed = JSON.parse(rawJson)
-      if (parsed.name) root.pluginName = parsed.name
-      if (parsed.version) root.pluginVersion = parsed.version
-      if (parsed.description) root.pluginDescription = parsed.description
-      if (parsed.author) root.pluginAuthor = parsed.author
-      if (parsed.license) root.pluginLicense = parsed.license
-      if (parsed.verified !== undefined) root.pluginVerified = Boolean(parsed.verified)
-    } catch(e) {}
+      if (parsed.name) root.pluginName = String(parsed.name)
+      if (parsed.version) root.pluginVersion = String(parsed.version)
+      if (parsed.description) root.pluginDescription = String(parsed.description)
+      if (parsed.author) root.pluginAuthor = String(parsed.author)
+      if (parsed.license) root.pluginLicense = String(parsed.license)
+      if (parsed.verified !== undefined) root.pluginVerified = parsed.verified === true
+    } catch (e) {}
   }
 
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
-  readonly property color accent: Color.accent
-  // Theme-agnostic semantic text tiers. Derived from the theme foreground via
-  // alpha so contrast against the popup background holds on both dark and
-  // light themes (root.textSecondary maps to a surface tone on many dark themes and
-  // becomes unreadable on the popup background).
+  // ---- Theme tokens (never hardcode surface/text hex values)
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color accent: Commons.Color.accent
+  readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
+  readonly property color warning: ("warning" in Commons.Color && Commons.Color.warning) ? Commons.Color.warning : Commons.Color.accent
+  // Theme-agnostic semantic text tiers derived from foreground via alpha so
+  // contrast holds across both dark and light themes.
   readonly property color textPrimary: foreground
   readonly property color textSecondary: Util.alpha(foreground, 0.85)
-  readonly property color textTertiary: Util.alpha(foreground, 0.68)
-  readonly property color dim: textSecondary
-  readonly property color badgeBackground: Util.alpha(foreground, 0.08)
-  readonly property color overlayBackground: Util.alpha(Color.popups.background, 0.97)
-  readonly property string fontFamily: (root.bar && root.bar.fontFamily) ? root.bar.fontFamily : ((typeof Style !== "undefined" && Style.font && Style.font.family) ? Style.font.family : "JetBrainsMono Nerd Font, JetBrains Mono, monospace")
+  readonly property color textTertiary: Util.alpha(foreground, 0.65)
+  readonly property color subtleFill: Util.alpha(foreground, 0.06)
+  readonly property color hoverFill: bar ? Style.hoverFillFor(bar.foreground, Commons.Color.accent) : Util.alpha(foreground, 0.08)
+  readonly property color selectedFill: bar ? Style.selectedFillFor(bar.foreground, Commons.Color.accent) : Util.alpha(accent, 0.16)
+  readonly property color overlayBackground: Util.alpha(Commons.Color.popups.background, 0.97)
+  readonly property string fontFamily: (bar && bar.fontFamily) || Style.font.family
+  readonly property color barIconColor: {
+    if (root.statusLoaded && root.isEnabled && !root.systemHostsActive && root.pauseRemainingSecs === 0) {
+      return root.urgent
+    }
+    if (root.statusLoaded && !root.isEnabled) {
+      return Util.alpha(root.barForeground, 0.55)
+    }
+    return root.barForeground
+  }
+
+  function safeOpenUrl(rawUrl) {
+    var s = String(rawUrl || "").trim()
+    if (!/^https:\/\/[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?(?:[/?#][^\s\x00-\x1f]*)?$/.test(s)) {
+      return false
+    }
+    var authority = s.slice(8).split(/[/?#]/)[0]
+    if (authority.indexOf("@") !== -1) return false
+    Qt.openUrlExternally(s)
+    return true
+  }
 
   onOpenedChanged: {
     if (root.opened) {
+      root.showAboutModal = false
       root.refresh()
+      Qt.callLater(function() {
+        if (root.opened && !domainInput.activeFocus) keyCatcher.forceActiveFocus()
+      })
+    } else {
+      root.showAboutModal = false
     }
   }
 
   function resolveEnginePath() {
-    return Qt.resolvedUrl("omablock-engine").toString().replace(/^file:\/\//, "")
+    return decodeURIComponent(Qt.resolvedUrl("omablock-engine").toString().replace(/^file:\/\//, ""))
   }
 
   function showToast(msg) {
@@ -185,25 +236,31 @@ Panel {
     root.runAction([root.resolveEnginePath(), "--flush"], "Flushed system DNS caches")
   }
 
-  // Same rules as the engine's validate_domain, checked before spawning a process
+  // Same rules as the engine's validate_domain and omablock-hosts-sync's DOMAIN_REGEX, checked before spawning a process
   function isValidDomain(domain) {
     var d = String(domain || "").trim().toLowerCase().replace(/\.+$/, "")
     if (d.length === 0 || d.length > 253 || d.indexOf(".") < 0) return false
-    if (/\.(local|localhost|lan|internal|arpa|test|invalid)$/.test(d)) return false
+    if (d === "localhost" || d === "broadcasthost" || d === "local" || d === "0.0.0.0" || d === "255.255.255.255") return false
+    if (/\.(local|localhost|localdomain|lan|internal|arpa|test|invalid)$/.test(d)) return false
     var labels = d.split(".")
     for (var i = 0; i < labels.length; i++) {
-      if (!/^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$/.test(labels[i])) return false
+      var pattern = (i === labels.length - 1)
+        ? /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+        : /^[a-z0-9](?:[a-z0-9_-]{0,61}[a-z0-9])?$/
+      if (!pattern.test(labels[i])) return false
     }
     return true
   }
 
   function addWhitelist(domain) {
-    if (!domain) return
-    if (!root.isValidDomain(domain)) {
-      root.showToast("Invalid domain: " + domain)
-      return
+    var d = String(domain || "").trim()
+    if (!d) return false
+    if (!root.isValidDomain(d)) {
+      root.showToast("Invalid domain: " + d)
+      return false
     }
-    root.runAction([root.resolveEnginePath(), "--whitelist-add", domain], "Whitelisted: " + domain)
+    root.runAction([root.resolveEnginePath(), "--whitelist-add", d], "Whitelisted: " + d)
+    return true
   }
 
   function removeWhitelist(domain) {
@@ -212,12 +269,14 @@ Panel {
   }
 
   function addBlacklist(domain) {
-    if (!domain) return
-    if (!root.isValidDomain(domain)) {
-      root.showToast("Invalid domain: " + domain)
-      return
+    var d = String(domain || "").trim()
+    if (!d) return false
+    if (!root.isValidDomain(d)) {
+      root.showToast("Invalid domain: " + d)
+      return false
     }
-    root.runAction([root.resolveEnginePath(), "--blacklist-add", domain], "Blocked: " + domain)
+    root.runAction([root.resolveEnginePath(), "--blacklist-add", d], "Blocked: " + d)
+    return true
   }
 
   function removeBlacklist(domain) {
@@ -239,6 +298,8 @@ Panel {
   }
 
   function applyStatus(d) {
+    root.statusLoaded = true
+    root.statusError = ""
     root.isEnabled = !!d.enabled
     root.blockingLevel = d.blocking_level || "aggressive"
     root.activeRules = d.active_rules || 0
@@ -284,6 +345,7 @@ Panel {
     id: engine
     statusCommand: [root.resolveEnginePath(), "--json"]
     onStatusReceived: (d) => root.applyStatus(d)
+    onStatusError: (msg) => { root.statusError = msg }
     onActionFinished: (exitCode, okMsg) => root.reportAction(exitCode, okMsg)
   }
 
@@ -292,7 +354,6 @@ Panel {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
-        root.isTesting = false
         try {
           var cleanText = String(text || "").slice(0, 131072)
           var d = JSON.parse(cleanText)
@@ -300,9 +361,16 @@ Panel {
           root.testMessage = d.message || ""
           root.testLatency = d.avg_latency_ms || 0.0
           root.showToast(d.success ? ("Shield Verified (" + Number(root.testLatency).toFixed(2) + "ms)") : "Verification alert")
-        } catch (e) {}
-        root.refresh()
+        } catch (e) {
+          root.testSuccess = false
+          root.testMessage = "Verification failed: unreadable engine output"
+          root.showToast("Verification failed")
+        }
       }
+    }
+    onExited: {
+      root.isTesting = false
+      root.refresh()
     }
   }
 
@@ -326,11 +394,10 @@ Panel {
     id: manifestWatcher
     path: root.manifestPath
     watchChanges: true
-    atomicWrites: true
     printErrors: false
     onLoaded: root.loadManifest(text())
     onLoadFailed: {
-      manifestFallbackWatcher.reload()
+      if (root.manifestFallbackPath !== "") manifestFallbackWatcher.reload()
     }
     onFileChanged: reload()
   }
@@ -338,11 +405,12 @@ Panel {
   FileView {
     id: manifestFallbackWatcher
     path: root.manifestFallbackPath
-    watchChanges: true
-    atomicWrites: true
+    watchChanges: root.manifestFallbackPath !== ""
     printErrors: false
     onLoaded: root.loadManifest(text())
-    onFileChanged: reload()
+    onFileChanged: {
+      if (root.manifestFallbackPath !== "") reload()
+    }
   }
 
   Timer {
@@ -382,18 +450,16 @@ Panel {
     bar: root.bar
     text: ""
     useActiveColor: false
-    foreground: {
-      if (!root.systemHostsActive && root.isEnabled) {
-        return Color.urgent
-      } else if (!root.isEnabled) {
-        return root.dim
-      } else {
-        return root.foreground
-      }
-    }
-    tooltipText: !root.isEnabled
-                 ? "OmaBlock: Disabled (Protection Paused)"
-                 : (!root.systemHostsActive ? "OmaBlock: Error (Hosts Not Synced)" : ("OmaBlock: Active (" + root.activeRules.toLocaleString() + " rules)"))
+    foreground: root.barIconColor
+    tooltipText: !root.statusLoaded
+                 ? (root.statusError !== "" ? ("OmaBlock: " + root.statusError) : "OmaBlock: Loading status…")
+                 : (root.pauseRemainingSecs > 0
+                    ? ("OmaBlock: Paused (" + root.formatRemaining(root.pauseRemainingSecs) + ")")
+                    : (!root.isEnabled
+                       ? "OmaBlock: Disabled (Protection Paused)"
+                       : (!root.systemHostsActive
+                          ? "OmaBlock: Sync Pending (Hosts Not Synced)"
+                          : ("OmaBlock: Active (" + root.activeRules.toLocaleString() + " rules)"))))
     onPressed: function(b) {
       root.toggle()
     }
@@ -421,14 +487,24 @@ Panel {
         }
       }
       onTabRequested: function(direction) { root.switchPanel(direction) }
-      onActivateRequested: root.toggleMaster()
+      onActivateRequested: {
+        if (root.showAboutModal) {
+          root.showAboutModal = false
+        } else {
+          root.toggleMaster()
+        }
+      }
       onTextKey: function(t) {
+        if (root.showAboutModal) {
+          if (t === "a" || t === "A") root.showAboutModal = false
+          return
+        }
         if (t === "r" || t === "R") {
           root.refresh()
         } else if (t === "t" || t === "T") {
           root.runTest()
         } else if (t === "a" || t === "A") {
-          root.showAboutModal = !root.showAboutModal
+          root.showAboutModal = true
         } else if (t === "u" || t === "U") {
           root.updateBlocklists()
         }
@@ -455,7 +531,7 @@ Panel {
             id: heroIcon
             textFormat: Text.PlainText
             text: ""
-            color: (root.isEnabled && root.systemHostsActive) ? Color.accent : root.textSecondary
+            color: (root.isEnabled && root.systemHostsActive) ? root.accent : (root.statusLoaded && root.isEnabled ? root.warning : root.textSecondary)
             font.family: root.fontFamily
             font.pixelSize: Style.font.display
             anchors.left: parent.left
@@ -471,38 +547,51 @@ Panel {
             anchors.verticalCenter: parent.verticalCenter
             spacing: Style.space(3)
 
-            Row {
+            RowLayout {
+              width: parent.width
               spacing: Style.space(8)
 
               Text {
                 textFormat: Text.PlainText
                 text: "OmaBlock"
-                color: root.bar ? root.bar.foreground : Color.foreground
+                color: root.foreground
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.title
                 font.bold: true
+                elide: Text.ElideRight
               }
 
               // Status pill badge
               BorderSurface {
-                anchors.verticalCenter: parent.verticalCenter
+                Layout.alignment: Qt.AlignVCenter
                 radius: Style.cornerRadius
-                color: (root.isEnabled && root.systemHostsActive) ? Style.selectedFillFor(Color.foreground, Color.accent) : "transparent"
-                borderSpec: Border.controlSpec((root.isEnabled && root.systemHostsActive) ? "selected" : "normal", Color.foreground, Color.accent)
+                color: (root.statusLoaded && root.isEnabled && root.systemHostsActive) ? root.selectedFill : "transparent"
+                borderSpec: Border.controlSpec((root.statusLoaded && root.isEnabled && root.systemHostsActive) ? "selected" : "normal", root.foreground, root.accent)
                 implicitHeight: Style.space(18)
                 implicitWidth: statusPillText.implicitWidth + Style.space(12)
+                clip: true
 
                 Text {
-                  textFormat: Text.PlainText
                   id: statusPillText
+                  textFormat: Text.PlainText
                   anchors.centerIn: parent
-                  text: (root.isEnabled && root.systemHostsActive) ? "ACTIVE • PROTECTED" : "SHIELD DISABLED"
-                  color: (root.isEnabled && root.systemHostsActive) ? Color.accent : root.textSecondary
+                  text: !root.statusLoaded
+                        ? "LOADING…"
+                        : (root.pauseRemainingSecs > 0
+                           ? "PAUSED"
+                           : (root.isEnabled && root.systemHostsActive
+                              ? "ACTIVE • PROTECTED"
+                              : (root.isEnabled ? "SYNC PENDING" : "SHIELD DISABLED")))
+                  color: (root.statusLoaded && root.isEnabled && root.systemHostsActive)
+                         ? root.accent
+                         : ((root.statusLoaded && root.isEnabled) ? root.warning : root.textSecondary)
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption - 1
                   font.bold: true
                 }
               }
+
+              Item { Layout.fillWidth: true }
             }
 
             Text {
@@ -532,8 +621,91 @@ Panel {
             ToggleSwitch {
               id: masterToggle
               checked: root.isEnabled
-              accent: Color.accent
+              accent: root.accent
               onToggled: root.toggleMaster()
+            }
+          }
+        }
+
+        // ---------- Error / Warning Banner ----------
+        BorderSurface {
+          width: parent.width
+          visible: root.statusError !== ""
+          radius: Style.cornerRadius
+          color: root.subtleFill
+          borderSpec: Border.controlSpec("normal", root.urgent, root.urgent)
+          implicitHeight: errBannerLayout.implicitHeight + Style.space(12)
+          clip: true
+
+          RowLayout {
+            id: errBannerLayout
+            anchors.fill: parent
+            anchors.leftMargin: Style.space(10)
+            anchors.rightMargin: Style.space(10)
+            spacing: Style.space(8)
+
+            Text {
+              textFormat: Text.PlainText
+              text: ""
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              color: root.urgent
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              Layout.fillWidth: true
+              text: root.statusError
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              color: root.foreground
+              elide: Text.ElideRight
+            }
+
+            Button {
+              implicitHeight: Style.space(24)
+              horizontalPadding: Style.space(8)
+              bordered: true
+              text: "Retry"
+              fontSize: Style.font.caption - 1
+              onClicked: root.refresh()
+            }
+          }
+        }
+
+        // ---------- Sync Pending Notice ----------
+        BorderSurface {
+          width: parent.width
+          visible: root.statusError === "" && root.statusLoaded && root.isEnabled && !root.systemHostsActive && root.pauseRemainingSecs === 0
+          radius: Style.cornerRadius
+          color: root.subtleFill
+          borderSpec: Border.controlSpec("normal", root.warning, root.warning)
+          implicitHeight: syncBannerLayout.implicitHeight + Style.space(12)
+          clip: true
+
+          RowLayout {
+            id: syncBannerLayout
+            anchors.fill: parent
+            anchors.leftMargin: Style.space(10)
+            anchors.rightMargin: Style.space(10)
+            spacing: Style.space(8)
+
+            Text {
+              textFormat: Text.PlainText
+              text: ""
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              color: root.warning
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              Layout.fillWidth: true
+              text: "Hosts sinkhole is not active yet. Install the system helper or sync to apply rules."
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption - 1
+              color: root.textSecondary
+              wrapMode: Text.WordWrap
             }
           }
         }
@@ -543,12 +715,16 @@ Panel {
           width: parent.width
           visible: root.toastMsg !== ""
           radius: Style.cornerRadius
-          color: Style.selectedFillFor(Color.foreground, Color.accent)
-          borderSpec: Border.controlSpec("focus", Color.foreground, Color.accent)
-          implicitHeight: toastLabel.implicitHeight + Style.space(10)
+          color: root.selectedFill
+          borderSpec: Border.controlSpec("focus", root.foreground, root.accent)
+          implicitHeight: toastRow.implicitHeight + Style.space(12)
+          clip: true
 
-          Row {
-            anchors.centerIn: parent
+          RowLayout {
+            id: toastRow
+            anchors.fill: parent
+            anchors.leftMargin: Style.space(10)
+            anchors.rightMargin: Style.space(10)
             spacing: Style.space(8)
 
             Text {
@@ -556,17 +732,19 @@ Panel {
               text: ""
               font.family: root.fontFamily
               font.pixelSize: Style.font.body
-              color: Color.accent
+              color: root.accent
             }
 
             Text {
-              textFormat: Text.PlainText
               id: toastLabel
+              textFormat: Text.PlainText
+              Layout.fillWidth: true
               text: root.toastMsg
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
-              color: Color.foreground
+              color: root.foreground
               font.bold: true
+              wrapMode: Text.Wrap
             }
           }
         }
@@ -576,9 +754,10 @@ Panel {
           width: parent.width
           visible: root.pauseRemainingSecs > 0
           radius: Style.cornerRadius
-          color: Style.controlFill(false, false, Color.foreground, Color.accent)
-          borderSpec: Border.controlSpec("focus", Color.foreground, Color.accent)
+          color: Style.controlFill(false, false, root.foreground, root.accent)
+          borderSpec: Border.controlSpec("focus", root.foreground, root.accent)
           implicitHeight: Style.space(42)
+          clip: true
 
           RowLayout {
             anchors.fill: parent
@@ -591,7 +770,7 @@ Panel {
               text: ""
               font.family: root.fontFamily
               font.pixelSize: Style.font.body
-              color: root.dim
+              color: root.warning
             }
 
             Text {
@@ -600,7 +779,7 @@ Panel {
               text: "Protection Paused (" + root.formatRemaining(root.pauseRemainingSecs) + ")"
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
-              color: Color.foreground
+              color: root.foreground
               font.bold: true
               elide: Text.ElideRight
             }
@@ -626,11 +805,13 @@ Panel {
             Layout.fillWidth: true
             implicitHeight: Style.space(64)
             radius: Style.cornerRadius
-            color: Style.controlFill(false, false, Color.foreground, Color.accent)
-            borderSpec: Border.controlSpec("normal", Color.foreground, Color.accent)
+            color: Style.controlFill(false, false, root.foreground, root.accent)
+            borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
+            clip: true
 
             Column {
               anchors.centerIn: parent
+              width: parent.width - Style.space(10)
               spacing: Style.space(2)
 
               Row {
@@ -642,22 +823,24 @@ Panel {
                   text: ""
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.body
-                  color: Color.accent
+                  color: root.accent
                 }
 
                 Text {
                   textFormat: Text.PlainText
-                  text: root.activeRules > 0 ? root.activeRules.toLocaleString() : (root.isEnabled ? "79,561" : "0")
+                  text: !root.statusLoaded ? "—" : root.activeRules.toLocaleString()
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.subtitle
                   font.bold: true
-                  color: Color.foreground
+                  color: root.foreground
                 }
               }
 
               Text {
                 textFormat: Text.PlainText
-                anchors.horizontalCenter: parent.horizontalCenter
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                elide: Text.ElideRight
                 text: "Blocked Rules"
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption - 1
@@ -671,11 +854,13 @@ Panel {
             Layout.fillWidth: true
             implicitHeight: Style.space(64)
             radius: Style.cornerRadius
-            color: Style.controlFill(false, false, Color.foreground, Color.accent)
-            borderSpec: Border.controlSpec("normal", Color.foreground, Color.accent)
+            color: Style.controlFill(false, false, root.foreground, root.accent)
+            borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
+            clip: true
 
             Column {
               anchors.centerIn: parent
+              width: parent.width - Style.space(10)
               spacing: Style.space(2)
 
               Row {
@@ -687,7 +872,7 @@ Panel {
                   text: ""
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.body
-                  color: Color.accent
+                  color: root.accent
                 }
 
                 Text {
@@ -696,13 +881,15 @@ Panel {
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.subtitle
                   font.bold: true
-                  color: Color.foreground
+                  color: root.foreground
                 }
               }
 
               Text {
                 textFormat: Text.PlainText
-                anchors.horizontalCenter: parent.horizontalCenter
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                elide: Text.ElideRight
                 text: "Sinkhole Latency"
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption - 1
@@ -716,11 +903,13 @@ Panel {
             Layout.fillWidth: true
             implicitHeight: Style.space(64)
             radius: Style.cornerRadius
-            color: Style.controlFill(false, false, Color.foreground, Color.accent)
-            borderSpec: Border.controlSpec("normal", Color.foreground, Color.accent)
+            color: Style.controlFill(false, false, root.foreground, root.accent)
+            borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
+            clip: true
 
             Column {
               anchors.centerIn: parent
+              width: parent.width - Style.space(10)
               spacing: Style.space(2)
 
               Row {
@@ -732,22 +921,24 @@ Panel {
                   text: "󰒃"
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.body
-                  color: (root.isEnabled && root.systemHostsActive) ? Color.accent : root.textSecondary
+                  color: (root.isEnabled && root.systemHostsActive) ? root.accent : root.textSecondary
                 }
 
                 Text {
                   textFormat: Text.PlainText
-                  text: (root.isEnabled && root.systemHostsActive) ? "Active" : "Standby"
+                  text: !root.statusLoaded ? "—" : ((root.isEnabled && root.systemHostsActive) ? "Active" : "Standby")
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.subtitle
                   font.bold: true
-                  color: Color.foreground
+                  color: root.foreground
                 }
               }
 
               Text {
                 textFormat: Text.PlainText
-                anchors.horizontalCenter: parent.horizontalCenter
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                elide: Text.ElideRight
                 text: "Enforced DNS"
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption - 1
@@ -775,9 +966,10 @@ Panel {
             implicitHeight: Style.space(38)
             radius: Style.cornerRadius
             color: root.blockingLevel === "standard"
-                   ? Style.selectedFillFor(Color.foreground, Color.accent)
-                   : Style.controlFill(false, mouseStd.containsMouse, Color.foreground, Color.accent)
-            borderSpec: Border.controlSpec(root.blockingLevel === "standard" ? "selected" : (mouseStd.containsMouse ? "hover-cursor" : "normal"), Color.foreground, Color.accent)
+                   ? root.selectedFill
+                   : Style.controlFill(false, mouseStd.containsMouse, root.foreground, root.accent)
+            borderSpec: Border.controlSpec(root.blockingLevel === "standard" ? "selected" : (mouseStd.containsMouse ? "hover-cursor" : "normal"), root.foreground, root.accent)
+            clip: true
 
             MouseArea {
               id: mouseStd
@@ -796,7 +988,7 @@ Panel {
                 text: ""
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption - 2
-                color: root.blockingLevel === "standard" ? Color.accent : root.textSecondary
+                color: root.blockingLevel === "standard" ? root.accent : root.textSecondary
               }
 
               Text {
@@ -805,7 +997,7 @@ Panel {
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 font.bold: root.blockingLevel === "standard"
-                color: root.blockingLevel === "standard" ? Color.foreground : root.textSecondary
+                color: root.blockingLevel === "standard" ? root.foreground : root.textSecondary
               }
             }
           }
@@ -816,9 +1008,10 @@ Panel {
             implicitHeight: Style.space(38)
             radius: Style.cornerRadius
             color: root.blockingLevel === "aggressive"
-                   ? Style.selectedFillFor(Color.foreground, Color.accent)
-                   : Style.controlFill(false, mouseAgg.containsMouse, Color.foreground, Color.accent)
-            borderSpec: Border.controlSpec(root.blockingLevel === "aggressive" ? "selected" : (mouseAgg.containsMouse ? "hover-cursor" : "normal"), Color.foreground, Color.accent)
+                   ? root.selectedFill
+                   : Style.controlFill(false, mouseAgg.containsMouse, root.foreground, root.accent)
+            borderSpec: Border.controlSpec(root.blockingLevel === "aggressive" ? "selected" : (mouseAgg.containsMouse ? "hover-cursor" : "normal"), root.foreground, root.accent)
+            clip: true
 
             MouseArea {
               id: mouseAgg
@@ -837,7 +1030,7 @@ Panel {
                 text: ""
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption - 2
-                color: root.blockingLevel === "aggressive" ? Color.accent : root.textSecondary
+                color: root.blockingLevel === "aggressive" ? root.accent : root.textSecondary
               }
 
               Text {
@@ -846,7 +1039,7 @@ Panel {
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 font.bold: root.blockingLevel === "aggressive"
-                color: root.blockingLevel === "aggressive" ? Color.foreground : root.textSecondary
+                color: root.blockingLevel === "aggressive" ? root.foreground : root.textSecondary
               }
             }
           }
@@ -857,9 +1050,10 @@ Panel {
             implicitHeight: Style.space(38)
             radius: Style.cornerRadius
             color: root.blockingLevel === "ultimate"
-                   ? Style.selectedFillFor(Color.foreground, Color.accent)
-                   : Style.controlFill(false, mouseUlt.containsMouse, Color.foreground, Color.accent)
-            borderSpec: Border.controlSpec(root.blockingLevel === "ultimate" ? "selected" : (mouseUlt.containsMouse ? "hover-cursor" : "normal"), Color.foreground, Color.accent)
+                   ? root.selectedFill
+                   : Style.controlFill(false, mouseUlt.containsMouse, root.foreground, root.accent)
+            borderSpec: Border.controlSpec(root.blockingLevel === "ultimate" ? "selected" : (mouseUlt.containsMouse ? "hover-cursor" : "normal"), root.foreground, root.accent)
+            clip: true
 
             MouseArea {
               id: mouseUlt
@@ -878,7 +1072,7 @@ Panel {
                 text: ""
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption - 2
-                color: root.blockingLevel === "ultimate" ? Color.accent : root.textSecondary
+                color: root.blockingLevel === "ultimate" ? root.accent : root.textSecondary
               }
 
               Text {
@@ -887,7 +1081,7 @@ Panel {
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 font.bold: root.blockingLevel === "ultimate"
-                color: root.blockingLevel === "ultimate" ? Color.foreground : root.textSecondary
+                color: root.blockingLevel === "ultimate" ? root.foreground : root.textSecondary
               }
             }
           }
@@ -898,8 +1092,9 @@ Panel {
           width: parent.width
           implicitHeight: Style.space(34)
           radius: Style.cornerRadius
-          color: Style.controlFill(false, false, Color.foreground, Color.accent)
-          borderSpec: Border.controlSpec("normal", Color.foreground, Color.accent)
+          color: Style.controlFill(false, false, root.foreground, root.accent)
+          borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
+          clip: true
 
           RowLayout {
             anchors.fill: parent
@@ -912,7 +1107,7 @@ Panel {
               text: root.blockingLevel === "ultimate" ? "" : (root.blockingLevel === "aggressive" ? "" : "")
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
-              color: Color.accent
+              color: root.accent
             }
 
             Text {
@@ -925,7 +1120,7 @@ Panel {
                        : "Standard Shield: Essential ad banners and known malicious software blocked.")
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption - 1
-              color: Color.foreground
+              color: root.foreground
               elide: Text.ElideRight
             }
           }
@@ -936,6 +1131,7 @@ Panel {
         // ---------- Protection Categories Section ----------
         PanelSectionHeader {
           text: "PROTECTION CATEGORIES"
+          fontFamily: root.fontFamily
         }
 
         Column {
@@ -947,8 +1143,9 @@ Panel {
             width: parent.width
             implicitHeight: Style.space(48)
             radius: Style.cornerRadius
-            color: Style.controlFill(false, mouseAds.containsMouse, Color.foreground, Color.accent)
-            borderSpec: Border.controlSpec(mouseAds.containsMouse ? "hover-cursor" : "normal", Color.foreground, Color.accent)
+            color: Style.controlFill(false, mouseAds.containsMouse, root.foreground, root.accent)
+            borderSpec: Border.controlSpec(mouseAds.containsMouse ? "hover-cursor" : "normal", root.foreground, root.accent)
+            clip: true
 
             MouseArea {
               id: mouseAds
@@ -968,7 +1165,7 @@ Panel {
               text: ""
               font.family: root.fontFamily
               font.pixelSize: Style.font.icon
-              color: root.catAds ? Color.accent : root.textSecondary
+              color: root.catAds ? root.accent : root.textSecondary
             }
 
             ToggleSwitch {
@@ -977,7 +1174,7 @@ Panel {
               anchors.rightMargin: Style.space(12)
               anchors.verticalCenter: parent.verticalCenter
               checked: root.catAds
-              accent: Color.accent
+              accent: root.accent
               onToggled: root.toggleCategory("ads")
             }
 
@@ -992,7 +1189,7 @@ Panel {
               Text {
                 textFormat: Text.PlainText
                 text: "Ads & Commercial Banners"
-                color: Color.foreground
+                color: root.foreground
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.body
                 font.bold: true
@@ -1002,7 +1199,7 @@ Panel {
 
               Text {
                 textFormat: Text.PlainText
-                text: (root.countAds > 0 ? root.countAds.toLocaleString() : "75,416") + " domains • Popups, video ads, syndication"
+                text: (root.statusLoaded ? root.countAds.toLocaleString() : "—") + " domains • Popups, video ads, syndication"
                 color: root.textSecondary
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption - 1
@@ -1017,8 +1214,9 @@ Panel {
             width: parent.width
             implicitHeight: Style.space(48)
             radius: Style.cornerRadius
-            color: Style.controlFill(false, mouseTelem.containsMouse, Color.foreground, Color.accent)
-            borderSpec: Border.controlSpec(mouseTelem.containsMouse ? "hover-cursor" : "normal", Color.foreground, Color.accent)
+            color: Style.controlFill(false, mouseTelem.containsMouse, root.foreground, root.accent)
+            borderSpec: Border.controlSpec(mouseTelem.containsMouse ? "hover-cursor" : "normal", root.foreground, root.accent)
+            clip: true
 
             MouseArea {
               id: mouseTelem
@@ -1038,7 +1236,7 @@ Panel {
               text: "󰈉"
               font.family: root.fontFamily
               font.pixelSize: Style.font.icon
-              color: root.catTelemetry ? Color.accent : root.textSecondary
+              color: root.catTelemetry ? root.accent : root.textSecondary
             }
 
             ToggleSwitch {
@@ -1047,7 +1245,7 @@ Panel {
               anchors.rightMargin: Style.space(12)
               anchors.verticalCenter: parent.verticalCenter
               checked: root.catTelemetry
-              accent: Color.accent
+              accent: root.accent
               onToggled: root.toggleCategory("telemetry")
             }
 
@@ -1062,7 +1260,7 @@ Panel {
               Text {
                 textFormat: Text.PlainText
                 text: "Telemetry & Surveillance"
-                color: Color.foreground
+                color: root.foreground
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.body
                 font.bold: true
@@ -1072,7 +1270,7 @@ Panel {
 
               Text {
                 textFormat: Text.PlainText
-                text: (root.countTelemetry > 0 ? root.countTelemetry.toLocaleString() : "3,666") + " domains • OS metrics, analytics, crash logs"
+                text: (root.statusLoaded ? root.countTelemetry.toLocaleString() : "—") + " domains • OS metrics, analytics, crash logs"
                 color: root.textSecondary
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption - 1
@@ -1087,8 +1285,9 @@ Panel {
             width: parent.width
             implicitHeight: Style.space(48)
             radius: Style.cornerRadius
-            color: Style.controlFill(false, mouseMal.containsMouse, Color.foreground, Color.accent)
-            borderSpec: Border.controlSpec(mouseMal.containsMouse ? "hover-cursor" : "normal", Color.foreground, Color.accent)
+            color: Style.controlFill(false, mouseMal.containsMouse, root.foreground, root.accent)
+            borderSpec: Border.controlSpec(mouseMal.containsMouse ? "hover-cursor" : "normal", root.foreground, root.accent)
+            clip: true
 
             MouseArea {
               id: mouseMal
@@ -1108,7 +1307,7 @@ Panel {
               text: ""
               font.family: root.fontFamily
               font.pixelSize: Style.font.icon
-              color: root.catMalware ? Color.accent : root.textSecondary
+              color: root.catMalware ? root.accent : root.textSecondary
             }
 
             ToggleSwitch {
@@ -1117,7 +1316,7 @@ Panel {
               anchors.rightMargin: Style.space(12)
               anchors.verticalCenter: parent.verticalCenter
               checked: root.catMalware
-              accent: Color.accent
+              accent: root.accent
               onToggled: root.toggleCategory("malware")
             }
 
@@ -1132,7 +1331,7 @@ Panel {
               Text {
                 textFormat: Text.PlainText
                 text: "Malware & Phishing"
-                color: Color.foreground
+                color: root.foreground
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.body
                 font.bold: true
@@ -1142,7 +1341,7 @@ Panel {
 
               Text {
                 textFormat: Text.PlainText
-                text: (root.countMalware > 0 ? root.countMalware.toLocaleString() : "449") + " domains • Scams, botnets, crypto miners"
+                text: (root.statusLoaded ? root.countMalware.toLocaleString() : "—") + " domains • Scams, botnets, crypto miners"
                 color: root.textSecondary
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption - 1
@@ -1157,8 +1356,9 @@ Panel {
             width: parent.width
             implicitHeight: Style.space(48)
             radius: Style.cornerRadius
-            color: Style.controlFill(false, mouseSoc.containsMouse, Color.foreground, Color.accent)
-            borderSpec: Border.controlSpec(mouseSoc.containsMouse ? "hover-cursor" : "normal", Color.foreground, Color.accent)
+            color: Style.controlFill(false, mouseSoc.containsMouse, root.foreground, root.accent)
+            borderSpec: Border.controlSpec(mouseSoc.containsMouse ? "hover-cursor" : "normal", root.foreground, root.accent)
+            clip: true
 
             MouseArea {
               id: mouseSoc
@@ -1178,7 +1378,7 @@ Panel {
               text: ""
               font.family: root.fontFamily
               font.pixelSize: Style.font.icon
-              color: root.catSocial ? Color.accent : root.textSecondary
+              color: root.catSocial ? root.accent : root.textSecondary
             }
 
             ToggleSwitch {
@@ -1187,7 +1387,7 @@ Panel {
               anchors.rightMargin: Style.space(12)
               anchors.verticalCenter: parent.verticalCenter
               checked: root.catSocial
-              accent: Color.accent
+              accent: root.accent
               onToggled: root.toggleCategory("social")
             }
 
@@ -1202,7 +1402,7 @@ Panel {
               Text {
                 textFormat: Text.PlainText
                 text: "Social Network Trackers"
-                color: Color.foreground
+                color: root.foreground
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.body
                 font.bold: true
@@ -1212,7 +1412,7 @@ Panel {
 
               Text {
                 textFormat: Text.PlainText
-                text: (root.countSocial > 0 ? root.countSocial.toLocaleString() : "30") + " domains • Facebook pixel, TikTok tracking"
+                text: (root.statusLoaded ? root.countSocial.toLocaleString() : "—") + " domains • Facebook pixel, TikTok tracking"
                 color: root.textSecondary
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption - 1
@@ -1227,8 +1427,9 @@ Panel {
             width: parent.width
             implicitHeight: Style.space(48)
             radius: Style.cornerRadius
-            color: Style.controlFill(false, mousePopup.containsMouse, Color.foreground, Color.accent)
-            borderSpec: Border.controlSpec(mousePopup.containsMouse ? "hover-cursor" : "normal", Color.foreground, Color.accent)
+            color: Style.controlFill(false, mousePopup.containsMouse, root.foreground, root.accent)
+            borderSpec: Border.controlSpec(mousePopup.containsMouse ? "hover-cursor" : "normal", root.foreground, root.accent)
+            clip: true
 
             MouseArea {
               id: mousePopup
@@ -1248,7 +1449,7 @@ Panel {
               text: ""
               font.family: root.fontFamily
               font.pixelSize: Style.font.icon
-              color: root.catPopups ? Color.accent : root.textSecondary
+              color: root.catPopups ? root.accent : root.textSecondary
             }
 
             ToggleSwitch {
@@ -1257,7 +1458,7 @@ Panel {
               anchors.rightMargin: Style.space(12)
               anchors.verticalCenter: parent.verticalCenter
               checked: root.catPopups
-              accent: Color.accent
+              accent: root.accent
               onToggled: root.toggleCategory("popups")
             }
 
@@ -1272,7 +1473,7 @@ Panel {
               Text {
                 textFormat: Text.PlainText
                 text: "Pop-ups & Unwanted Windows"
-                color: Color.foreground
+                color: root.foreground
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.body
                 font.bold: true
@@ -1282,7 +1483,7 @@ Panel {
 
               Text {
                 textFormat: Text.PlainText
-                text: (root.countPopups > 0 ? root.countPopups.toLocaleString() : "50,085") + " domains • Pop-up, pop-under, redirects"
+                text: (root.statusLoaded ? root.countPopups.toLocaleString() : "—") + " domains • Pop-up, pop-under, redirects"
                 color: root.textSecondary
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption - 1
@@ -1298,14 +1499,16 @@ Panel {
         // ---------- Verification & Testing Section ----------
         PanelSectionHeader {
           text: "SHIELD VERIFICATION & DIAGNOSTICS"
+          fontFamily: root.fontFamily
         }
 
         BorderSurface {
           width: parent.width
           implicitHeight: Style.space(56)
           radius: Style.cornerRadius
-          color: Style.controlFill(false, false, Color.foreground, Color.accent)
-          borderSpec: Border.controlSpec(root.testSuccess ? "selected" : "normal", Color.foreground, Color.accent)
+          color: Style.controlFill(false, false, root.foreground, root.accent)
+          borderSpec: Border.controlSpec(root.testSuccess ? "selected" : "normal", root.foreground, root.accent)
+          clip: true
 
           Text {
             textFormat: Text.PlainText
@@ -1318,7 +1521,7 @@ Panel {
             text: root.isTesting ? "" : (root.testSuccess ? "" : "")
             font.family: root.fontFamily
             font.pixelSize: Style.font.icon
-            color: root.isTesting ? Color.foreground : (root.testSuccess ? Color.accent : root.textSecondary)
+            color: root.isTesting ? root.foreground : (root.testSuccess ? root.accent : root.warning)
           }
 
           Column {
@@ -1332,7 +1535,7 @@ Panel {
             Text {
               textFormat: Text.PlainText
               text: root.isTesting ? "Resolving test ad domains..." : (root.testSuccess ? "Sinkhole Verified & Active" : "Shield Verification Pending")
-              color: Color.foreground
+              color: root.foreground
               font.family: root.fontFamily
               font.pixelSize: Style.font.body
               font.bold: true
@@ -1373,7 +1576,7 @@ Panel {
             implicitHeight: Style.space(34)
             horizontalPadding: Style.space(6)
             bordered: true
-            iconText: root.isUpdating ? "" : ""
+            iconText: ""
             text: root.isUpdating ? "Updating..." : "Update Lists"
             fontSize: Style.font.caption
             onClicked: root.updateBlocklists()
@@ -1435,8 +1638,9 @@ Panel {
           width: parent.width
           implicitHeight: Style.space(48)
           radius: Style.cornerRadius
-          color: Style.controlFill(false, mouseDoh.containsMouse, Color.foreground, Color.accent)
-          borderSpec: Border.controlSpec(mouseDoh.containsMouse ? "hover-cursor" : "normal", Color.foreground, Color.accent)
+          color: Style.controlFill(false, mouseDoh.containsMouse, root.foreground, root.accent)
+          borderSpec: Border.controlSpec(mouseDoh.containsMouse ? "hover-cursor" : "normal", root.foreground, root.accent)
+          clip: true
 
           MouseArea {
             id: mouseDoh
@@ -1456,7 +1660,7 @@ Panel {
             text: "󰒃"
             font.family: root.fontFamily
             font.pixelSize: Style.font.icon
-            color: root.dohPrevention ? Color.accent : root.textSecondary
+            color: root.dohPrevention ? root.accent : root.textSecondary
           }
 
           ToggleSwitch {
@@ -1465,7 +1669,7 @@ Panel {
             anchors.rightMargin: Style.space(12)
             anchors.verticalCenter: parent.verticalCenter
             checked: root.dohPrevention
-            accent: Color.accent
+            accent: root.accent
             onToggled: root.toggleDohGuard()
           }
 
@@ -1480,7 +1684,7 @@ Panel {
             Text {
               textFormat: Text.PlainText
               text: "Browser DoH Bypass Guard"
-              color: Color.foreground
+              color: root.foreground
               font.family: root.fontFamily
               font.pixelSize: Style.font.body
               font.bold: true
@@ -1505,8 +1709,9 @@ Panel {
           width: parent.width
           implicitHeight: Style.space(52)
           radius: Style.cornerRadius
-          color: Style.controlFill(false, mouseAi.containsMouse, Color.foreground, Color.accent)
-          borderSpec: Border.controlSpec(mouseAi.containsMouse ? "hover-cursor" : "normal", Color.foreground, Color.accent)
+          color: Style.controlFill(false, mouseAi.containsMouse, root.foreground, root.accent)
+          borderSpec: Border.controlSpec(mouseAi.containsMouse ? "hover-cursor" : "normal", root.foreground, root.accent)
+          clip: true
 
           MouseArea {
             id: mouseAi
@@ -1526,7 +1731,7 @@ Panel {
             text: "󰚩"
             font.family: root.fontFamily
             font.pixelSize: Style.font.icon
-            color: root.aiProtection ? Color.accent : root.textSecondary
+            color: root.aiProtection ? root.accent : root.textSecondary
           }
 
           ToggleSwitch {
@@ -1535,7 +1740,7 @@ Panel {
             anchors.rightMargin: Style.space(12)
             anchors.verticalCenter: parent.verticalCenter
             checked: root.aiProtection
-            accent: Color.accent
+            accent: root.accent
             onToggled: root.toggleAi()
           }
 
@@ -1550,7 +1755,7 @@ Panel {
             Text {
               textFormat: Text.PlainText
               text: "Local AI Heuristic Shield"
-              color: Color.foreground
+              color: root.foreground
               font.family: root.fontFamily
               font.pixelSize: Style.font.body
               font.bold: true
@@ -1575,8 +1780,9 @@ Panel {
           width: parent.width
           implicitHeight: Style.space(52)
           radius: Style.cornerRadius
-          color: Style.controlFill(false, mouseKernel.containsMouse, Color.foreground, Color.accent)
-          borderSpec: Border.controlSpec(mouseKernel.containsMouse ? "hover-cursor" : "normal", Color.foreground, Color.accent)
+          color: Style.controlFill(false, mouseKernel.containsMouse, root.foreground, root.accent)
+          borderSpec: Border.controlSpec(mouseKernel.containsMouse ? "hover-cursor" : "normal", root.foreground, root.accent)
+          clip: true
 
           MouseArea {
             id: mouseKernel
@@ -1596,7 +1802,7 @@ Panel {
             text: "󰟀"
             font.family: root.fontFamily
             font.pixelSize: Style.font.icon
-            color: (root.kernelEnforcement && root.kernelActive) ? Color.accent : (root.kernelEnforcement ? root.textSecondary : root.textTertiary)
+            color: (root.kernelEnforcement && root.kernelActive) ? root.accent : (root.kernelEnforcement ? root.warning : root.textTertiary)
           }
 
           ToggleSwitch {
@@ -1605,7 +1811,7 @@ Panel {
             anchors.rightMargin: Style.space(12)
             anchors.verticalCenter: parent.verticalCenter
             checked: root.kernelEnforcement
-            accent: Color.accent
+            accent: root.accent
             onToggled: root.toggleKernel()
           }
 
@@ -1620,7 +1826,7 @@ Panel {
             Text {
               textFormat: Text.PlainText
               text: "Kernel Netfilter Enforcement"
-              color: Color.foreground
+              color: root.foreground
               font.family: root.fontFamily
               font.pixelSize: Style.font.body
               font.bold: true
@@ -1645,6 +1851,7 @@ Panel {
         // ---------- Custom Whitelist & Rules Section ----------
         PanelSectionHeader {
           text: "CUSTOM RULES & WHITELIST (" + (root.whitelist.length + root.blacklist.length) + ")"
+          fontFamily: root.fontFamily
         }
 
         Item {
@@ -1666,8 +1873,7 @@ Panel {
               text: "Allow"
               fontSize: Style.font.caption
               onClicked: {
-                if (domainInput.text.trim()) {
-                  root.addWhitelist(domainInput.text.trim())
+                if (domainInput.text.trim() && root.addWhitelist(domainInput.text.trim())) {
                   domainInput.text = ""
                 }
               }
@@ -1682,8 +1888,7 @@ Panel {
               text: "Block"
               fontSize: Style.font.caption
               onClicked: {
-                if (domainInput.text.trim()) {
-                  root.addBlacklist(domainInput.text.trim())
+                if (domainInput.text.trim() && root.addBlacklist(domainInput.text.trim())) {
                   domainInput.text = ""
                 }
               }
@@ -1697,8 +1902,9 @@ Panel {
             anchors.verticalCenter: parent.verticalCenter
             implicitHeight: Style.space(32)
             radius: Style.cornerRadius
-            color: Style.controlFill(false, domainInput.activeFocus, Color.foreground, Color.accent)
-            borderSpec: Border.controlSpec(domainInput.activeFocus ? "hover-cursor" : "normal", Color.foreground, Color.accent)
+            color: Style.controlFill(false, domainInput.activeFocus, root.foreground, root.accent)
+            borderSpec: Border.controlSpec(domainInput.activeFocus ? "hover-cursor" : "normal", root.foreground, root.accent)
+            clip: true
 
             BoundedTextInput {
               id: domainInput
@@ -1712,12 +1918,15 @@ Panel {
               placeholderText: "Domain (e.g. ad.example.com)"
               placeholderTextColor: root.textTertiary
               maxLength: 256
+              Keys.onEscapePressed: (event) => {
+                event.accepted = true
+                keyCatcher.forceActiveFocus()
+              }
               onPasteNoticeChanged: {
                 if (pasteNotice) root.showToast(pasteNotice)
               }
               onAccepted: {
-                if (domainInput.text.trim()) {
-                  root.addWhitelist(domainInput.text.trim())
+                if (domainInput.text.trim() && root.addWhitelist(domainInput.text.trim())) {
                   domainInput.text = ""
                 }
               }
@@ -1725,7 +1934,19 @@ Panel {
           }
         }
 
-        // Whitelist chips / items
+        Text {
+          textFormat: Text.PlainText
+          visible: root.whitelist.length === 0 && root.blacklist.length === 0
+          width: parent.width
+          text: "No custom allow or block overrides yet."
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption - 1
+          color: root.textTertiary
+          horizontalAlignment: Text.AlignHCenter
+          elide: Text.ElideRight
+        }
+
+        // Whitelist / Blacklist chips
         Column {
           width: parent.width
           spacing: Style.space(4)
@@ -1737,8 +1958,9 @@ Panel {
               width: parent.width
               implicitHeight: Style.space(28)
               radius: Style.cornerRadius
-              color: Style.controlFill(false, false, Color.foreground, Color.accent)
-              borderSpec: Border.controlSpec("normal", Color.foreground, Color.accent)
+              color: Style.controlFill(false, false, root.foreground, root.accent)
+              borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
+              clip: true
 
               RowLayout {
                 anchors.fill: parent
@@ -1751,7 +1973,7 @@ Panel {
                   text: " Allow:"
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption - 1
-                  color: Color.accent
+                  color: root.accent
                   font.bold: true
                 }
 
@@ -1761,13 +1983,15 @@ Panel {
                   text: modelData
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
-                  color: Color.foreground
+                  color: root.foreground
                   elide: Text.ElideRight
                 }
 
                 MouseArea {
-                  Layout.preferredWidth: Style.space(20)
-                  Layout.preferredHeight: Style.space(20)
+                  id: wlRemoveArea
+                  Layout.preferredWidth: Style.space(22)
+                  Layout.preferredHeight: Style.space(22)
+                  hoverEnabled: true
                   cursorShape: Qt.PointingHandCursor
                   onClicked: root.removeWhitelist(modelData)
 
@@ -1777,7 +2001,7 @@ Panel {
                     text: ""
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
-                    color: root.textSecondary
+                    color: wlRemoveArea.containsMouse ? root.foreground : root.textSecondary
                   }
                 }
               }
@@ -1790,8 +2014,9 @@ Panel {
               width: parent.width
               implicitHeight: Style.space(28)
               radius: Style.cornerRadius
-              color: Style.controlFill(false, false, Color.foreground, Color.accent)
-              borderSpec: Border.controlSpec("normal", Color.foreground, Color.accent)
+              color: Style.controlFill(false, false, root.foreground, root.accent)
+              borderSpec: Border.controlSpec("normal", root.foreground, root.accent)
+              clip: true
 
               RowLayout {
                 anchors.fill: parent
@@ -1804,7 +2029,7 @@ Panel {
                   text: " Block:"
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption - 1
-                  color: Color.foreground
+                  color: root.urgent
                   font.bold: true
                 }
 
@@ -1814,13 +2039,15 @@ Panel {
                   text: modelData
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
-                  color: Color.foreground
+                  color: root.foreground
                   elide: Text.ElideRight
                 }
 
                 MouseArea {
-                  Layout.preferredWidth: Style.space(20)
-                  Layout.preferredHeight: Style.space(20)
+                  id: blRemoveArea
+                  Layout.preferredWidth: Style.space(22)
+                  Layout.preferredHeight: Style.space(22)
+                  hoverEnabled: true
                   cursorShape: Qt.PointingHandCursor
                   onClicked: root.removeBlacklist(modelData)
 
@@ -1830,7 +2057,7 @@ Panel {
                     text: ""
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
-                    color: root.textSecondary
+                    color: blRemoveArea.containsMouse ? root.foreground : root.textSecondary
                   }
                 }
               }
@@ -1841,7 +2068,9 @@ Panel {
         // ---------- Bottom Meta Footer ----------
         Text {
           textFormat: Text.PlainText
-          anchors.horizontalCenter: parent.horizontalCenter
+          width: parent.width
+          horizontalAlignment: Text.AlignHCenter
+          elide: Text.ElideRight
           text: "OmaBlock v" + root.pluginVersion + " • Updated: " + root.lastUpdated
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption - 2
@@ -1862,6 +2091,7 @@ Panel {
       anchors.fill: parent
       visible: root.showAboutModal
       color: root.overlayBackground
+      clip: true
       z: 99
 
       MouseArea {
@@ -1869,102 +2099,106 @@ Panel {
         // Block underlying clicks
       }
 
-      Column {
-        anchors.centerIn: parent
-        width: parent.width - Style.space(40)
-        spacing: Style.space(12)
+      ScrollView {
+        id: aboutScroll
+        anchors.fill: parent
+        anchors.margins: Style.space(20)
+        clip: true
+        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
-        Row {
-          width: parent.width
-          Item {
-            width: parent.width - closeAboutBtn.implicitWidth
-            implicitHeight: aboutTitleText.implicitHeight
+        Column {
+          width: aboutScroll.availableWidth
+          spacing: Style.space(12)
 
-            Row {
-              spacing: Style.space(8)
-              anchors.verticalCenter: parent.verticalCenter
+          RowLayout {
+            width: parent.width
+            spacing: Style.space(8)
+
+            Text {
+              id: aboutTitleText
+              textFormat: Text.PlainText
+              Layout.fillWidth: true
+              text: root.pluginName
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.title
+              font.bold: true
+              elide: Text.ElideRight
+            }
+
+            Rectangle {
+              visible: root.pluginVerified
+              implicitWidth: verifBadgeText.implicitWidth + Style.space(8)
+              implicitHeight: Style.space(18)
+              radius: Style.space(4)
+              color: root.selectedFill
+              border.color: root.accent
+              border.width: 1
+              Layout.alignment: Qt.AlignVCenter
 
               Text {
-                id: aboutTitleText
-                text: root.pluginName
-                color: root.bar ? root.bar.foreground : Color.foreground
+                id: verifBadgeText
+                textFormat: Text.PlainText
+                anchors.centerIn: parent
+                text: "VERIFIED"
                 font.family: root.fontFamily
-                font.pixelSize: Style.font.title
+                font.pixelSize: Style.font.caption - 2
                 font.bold: true
+                color: root.accent
               }
+            }
 
-              Rectangle {
-                visible: root.pluginVerified
-                implicitWidth: verifBadgeText.implicitWidth + Style.space(8)
-                implicitHeight: Style.space(18)
-                radius: Style.space(4)
-                color: Qt.rgba(0.13, 0.77, 0.37, 0.18)
-                border.color: "#22c55e"
-                border.width: 1
-                anchors.verticalCenter: parent.verticalCenter
-
-                Text {
-                  id: verifBadgeText
-                  anchors.centerIn: parent
-                  text: "VERIFIED"
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption - 2
-                  font.bold: true
-                  color: "#22c55e"
-                }
-              }
+            Button {
+              id: closeAboutBtn
+              text: "\uf00d"
+              tooltipText: "Close"
+              bordered: true
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              fontSize: Style.font.caption
+              onClicked: root.showAboutModal = false
             }
           }
 
+          Text {
+            textFormat: Text.PlainText
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: "Version: " + root.pluginVersion + "\nAuthor: " + root.pluginAuthor + "\nLicense: " + root.pluginLicense + "\n\n" + root.pluginDescription
+            color: root.textSecondary
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            lineHeight: 1.3
+          }
+
+          PanelSeparator {
+            width: parent.width
+            foreground: root.foreground
+          }
+
           Button {
-            id: closeAboutBtn
-            text: "\uf00d"
+            width: parent.width
+            text: "GitHub / Contact"
+            iconText: "󰊤"
             bordered: true
-            foreground: root.bar ? root.bar.foreground : Color.foreground
+            foreground: root.foreground
+            accent: root.accent
             fontFamily: root.fontFamily
             fontSize: Style.font.caption
-            onClicked: root.showAboutModal = false
+            onClicked: root.safeOpenUrl("https://github.com/ozdil")
           }
-        }
 
-        Text {
-          width: parent.width
-          wrapMode: Text.WordWrap
-          text: "Sürüm: " + root.pluginVersion + "\nGeliştirici: " + root.pluginAuthor + "\nLisans: " + root.pluginLicense + "\n\n" + root.pluginDescription
-          color: root.bar ? root.bar.foreground : Color.foreground
-          opacity: 0.85
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.caption
-          lineHeight: 1.3
-        }
-
-        PanelSeparator {
-          width: parent.width
-          foreground: root.bar ? root.bar.foreground : Color.foreground
-        }
-
-        Button {
-          width: parent.width
-          text: "GitHub / Contact"
-          iconText: "󰊤"
-          bordered: true
-          foreground: root.bar ? root.bar.foreground : Color.foreground
-          accent: Color.accent
-          fontFamily: root.fontFamily
-          fontSize: Style.font.caption
-          onClicked: Qt.openUrlExternally("https://github.com/ozdil")
-        }
-
-        Button {
-          width: parent.width
-          text: "Buy Me a Coffee"
-          iconText: "󰅖"
-          bordered: true
-          foreground: "#000000"
-          color: "#FFDD00"
-          fontFamily: root.fontFamily
-          fontSize: Style.font.caption
-          onClicked: Qt.openUrlExternally("https://buymeacoffee.com/ozdil")
+          Button {
+            width: parent.width
+            text: "Buy Me a Coffee"
+            iconText: "󰅖"
+            bordered: true
+            foreground: root.foreground
+            accent: root.accent
+            fontFamily: root.fontFamily
+            fontSize: Style.font.caption
+            onClicked: root.safeOpenUrl("https://buymeacoffee.com/ozdil")
+          }
         }
       }
     }

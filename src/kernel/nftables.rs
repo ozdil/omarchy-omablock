@@ -47,12 +47,26 @@ impl KernelNetfilter {
     }
 
     pub fn read_state_from(path: &Path) -> KernelState {
-        // The file is root-owned in /run, so it is read directly instead of via secure_fs
-        // (which insists on files owned by the current user).
-        match std::fs::read(path) {
-            Ok(data) if data.len() <= 4096 => serde_json::from_slice(&data).unwrap_or_default(),
-            _ => KernelState::default(),
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+        // The file is root-owned in /run, so owner UID is not restricted to the current user,
+        // but symlinks, FIFOs, and oversized files are still rejected.
+        let file = match std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+            .open(path)
+        {
+            Ok(f) => f,
+            Err(_) => return KernelState::default(),
+        };
+        if !file.metadata().map(|m| m.is_file()).unwrap_or(false) {
+            return KernelState::default();
         }
+        let mut data = Vec::with_capacity(256);
+        if file.take(4097).read_to_end(&mut data).is_err() || data.len() > 4096 {
+            return KernelState::default();
+        }
+        serde_json::from_slice(&data).unwrap_or_default()
     }
 
     /// Checks if omablock kernel table is currently active in the Linux kernel
@@ -141,7 +155,7 @@ impl KernelNetfilter {
     }
 
     fn get_usb_armor_state_path() -> std::path::PathBuf {
-        let dir = crate::secure_fs::home_dir().join(".local/state/omarchy/omablock");
+        let dir = crate::secure_fs::state_dir().join("omarchy/omablock");
         let _ = crate::secure_fs::ensure_state_dir(&dir);
         dir.join("usb_armor.state")
     }
@@ -150,17 +164,18 @@ impl KernelNetfilter {
     /// it yet (no udev or usbguard rule is written), so it does not block USB devices.
     pub fn toggle_usb_armor() -> bool {
         let state_file = Self::get_usb_armor_state_path();
-        let is_active = state_file.exists();
+        let is_active = std::fs::symlink_metadata(&state_file).is_ok();
         if is_active {
             let _ = std::fs::remove_file(state_file);
             false
         } else {
-            let _ = std::fs::write(state_file, b"1");
-            true
+            crate::secure_fs::atomic_write_secure(&state_file, b"1").is_ok()
         }
     }
 
     pub fn is_usb_armor_enabled() -> bool {
-        Self::get_usb_armor_state_path().exists()
+        std::fs::symlink_metadata(Self::get_usb_armor_state_path())
+            .map(|m| m.file_type().is_file())
+            .unwrap_or(false)
     }
 }

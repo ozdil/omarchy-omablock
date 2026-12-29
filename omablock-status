@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Quick CLI status helper for OmaBlock
-DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+set -euo pipefail
+DIR="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)"
 if [[ -x "$DIR/omablock-engine" ]]; then
   exec "$DIR/omablock-engine" "$@"
 elif command -v omablock >/dev/null 2>&1; then
